@@ -7,7 +7,7 @@ body:
     attributes:
       label: Summary
       description: One sentence describing what broke.
-      placeholder: "The quit guard lets Command-Q through in Safari."
+      placeholder: "Command-Q quits Safari at once, although Hold ⌘Q to quit is on."
     validations:
       required: true
 
@@ -15,9 +15,9 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: The shortest path that reproduces the issue, including which modules and features are on.
+      description: The shortest path that reproduces the issue, including which tools are on.
       placeholder: |
-        1. Settings > Windows and Dock > turn the module and Quit guard on
+        1. Settings > Windows & Dock > switch on Hold ⌘Q to quit
         2. Open Safari
         3. Press Command-Q once, quickly
         4. Safari quits
@@ -43,8 +43,8 @@ body:
     id: version
     attributes:
       label: Toolchest version
-      description: Shown in Toolchest > About Toolchest.
-      placeholder: "1.0.0"
+      description: Shown in Settings > About.
+      placeholder: "1.1.0"
     validations:
       required: true
 

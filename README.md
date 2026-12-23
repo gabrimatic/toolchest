@@ -6,9 +6,9 @@
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-native-blue.svg)]()
 [![Swift 6](https://img.shields.io/badge/Swift-6-orange.svg)]()
 
-**Power tools for your Mac, in the menu bar. Every one switches on and off on its own.**
+**Power tools for your Mac, in the menu bar. You switch on the ones you want, one by one.**
 
-Toolchest is a free menu bar app for anyone who wants what macOS leaves out: cut and paste files in Finder, a quit guard for Command-Q, Caps Lock as a Hyper key, text from any region of the screen, a mic mute you can reach from anywhere, Keep Awake, a cleaning mode. Nothing changes how your Mac behaves until you turn it on. No account, no network, no telemetry.
+Toolchest is a free menu bar app for anyone who wants what macOS leaves out: cut and paste files in Finder, a quit guard for Command-Q, Caps Lock as a Hyper key, text from any region of the screen, a mic mute you can reach from anywhere, Keep Awake, a cleaning mode. Nothing changes how your Mac behaves until you switch it on, and Toolchest asks only for the permissions your tools need. No account, no network, no telemetry.
 
 [Website](https://gabrimatic.github.io/toolchest/) · [Download](https://github.com/gabrimatic/toolchest/releases/latest) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
@@ -30,132 +30,132 @@ Or download `Toolchest-<version>.dmg` (or the `.zip`) from [Releases](https://gi
 
 ### First Open
 
-Toolchest is free and open source. Release builds are signed ad hoc, not notarized, so macOS blocks the first open of a copy you downloaded in a browser. `install.sh` does not hit this.
+Toolchest is free and open source. Releases are signed with the project's own certificate, not notarized by Apple, so macOS blocks the first open of a copy you downloaded in a browser. `install.sh` does not hit this.
 
 1. Open Toolchest. macOS says it cannot verify the app. Choose **Done**.
 2. Open **System Settings > Privacy & Security** and scroll to **Security**.
 3. Next to the note that Toolchest was blocked, click **Open Anyway** and confirm.
 
-You do this once per download. Because the signature is ad hoc, macOS can treat a new version as a new app: if a permission stops working after an update, switch Toolchest off and on in that list.
+You do this once per download. Every release from 1.1.0 on carries the same signature, so macOS knows an update as the same app and keeps its permissions. Coming from 1.0.0, allow Toolchest once more: Settings > Permissions shows how.
 
 ## What It Does
 
-Toolchest has seven modules. Each has its own switch, with one switch per feature inside it, and a feature runs only while both are on.
+Toolchest has 30 tools in seven modules, and each tool has a switch of its own. Switching one on brings that tool and no other.
 
 | Module | What it does |
 | --- | --- |
-| [Finder](#finder) | Cut and paste files, Return to open, reopen closed windows, new files and right-click extras |
-| [Windows & Dock](#windows--dock) | Quit guard, isolate a window, Dock clicks and a green button that fills the screen |
+| [Finder](#finder) | Cut and paste files, open with Return, reopen closed windows, new files and right-click extras |
+| [Windows & Dock](#windows--dock) | A guard on ⌘Q, one window on its own, Dock clicks and a green button that fills the screen |
 | [Keyboard](#keyboard) | Caps Lock as a Hyper key, app hotkeys, drop-down windows and a Shortcut Inspector |
 | [Screen](#screen) | Copy text from anywhere, translate it, summarize it, scan codes and pick colors |
-| [Audio](#audio) | Keep Music shut, mute the mic, switch devices and cap the volume after wake |
-| [Utilities](#utilities) | Keep Awake, Cleaning Mode, quick toggles, clipboard clearing and notification shortcuts |
+| [Audio](#audio) | Mute the microphone, switch devices, cap the volume after sleep and keep Music shut |
+| [Utilities](#utilities) | Keep Awake, Cleaning Mode, Dark Mode and desktop icons, clipboard clearing and notifications |
 | [Mail & Notes](#mail--notes) | Copy a link to the selected message or note |
 
 On top of those: [25 Shortcuts actions, a Focus filter, Control Center controls and desktop widgets](#shortcuts-focus-controls-and-widgets).
 
 | | |
 |---|---|
-| <img src="assets/settings-keyboard.png" alt="Settings on the Keyboard pane: the module switch, Hyper key switches, app hotkeys and drop-down windows"> | <img src="assets/capture-text.png" alt="Capture and Translate: a panel with German text, its English translation and a Copy button"> |
-| **Settings.** One pane per module, one switch per feature. | **Capture and Translate.** Drag over any region; the translation opens beside the original. |
-| <img src="assets/summary.png" alt="Capture and Summarize: the exact text above a labelled model summary, with Copy Exact Text and Copy Summary buttons"> | <img src="assets/cleaning-mode.png" alt="Cleaning Mode: a black screen with a card that says the keyboard and trackpad are paused, hold Esc for 2 seconds to exit, and a countdown"> |
+| <img src="assets/settings-keyboard.png" alt="Settings on the Keyboard page: the Hyper key, app hotkeys and drop-down windows, each with its switch"> | <img src="assets/capture-text.png" alt="Capture and Translate: a panel with German text, its English translation and a Copy button"> |
+| **Settings.** One page per module, one switch per tool. | **Capture and Translate.** Drag over any region; the translation opens beside the original. |
+| <img src="assets/summary.png" alt="Capture and Summarize: the exact text above a summary labelled as written by Apple Intelligence, with a Copy button for each"> | <img src="assets/cleaning-mode.png" alt="Cleaning Mode: a black screen with a ring around esc, and a line that says to hold it for 2 seconds to leave"> |
 | **Capture and Summarize.** The exact text next to a labelled on-device summary. | **Cleaning Mode.** Wipe the keyboard and trackpad; hold Esc to leave. |
 
 ### Defaults
 
-After the first launch only two things are on: **Keep Awake** (a menu bar submenu) and **Color Picker** (a menu item). Neither does anything until you use it, and no hotkey is registered. Turn on modules in Settings (menu bar icon > Settings…) or from the menu's **Modules** submenu.
+After the first launch only two things are on: **Keep Awake** and **Color Picker**, both items in the menu. Neither does anything until you use it, and no hotkey is registered. The welcome window offers eight tools to start with; the rest are in Settings (menu bar icon > Settings…).
 
-Finder, Windows & Dock, Keyboard, Audio and Mail & Notes start off, and their features start on. Turning on one of these modules turns on everything inside it except `Mute while typing in a call`, so switch off what you don't want on its pane. Screen and Utilities start on with only Color Picker and Keep Awake; you switch on the rest one by one.
-
-Seven hotkeys come suggested, ⌃⌥⌘ plus a letter: Isolate window (I), Capture Text (T), Capture and Translate (Y), code scanning (B), Mic mute (M), next output (O), next input (U). The others start empty until you record one. A hotkey registers only while its feature is on. The recorder lists conflicts with macOS shortcuts, standard app commands (⌘Q, ⌘C…) and Toolchest's other hotkeys; Esc cancels recording, Delete clears. If another app holds a combination, Settings > General says so.
+- A tool switched on in a module that was off comes alone. The module's own switch, on its page, on the Tools page or in the menu's **Modules** list, brings back the tools it had when it was last on.
+- Seven hotkeys come suggested, ⌃⌥⌘ plus a letter: Isolate Window (I), Capture Text (T), Capture and Translate (Y), code scanning (B), microphone (M), next output (O), next microphone (U). The others start empty. To change one, click it and press the new keys; Esc keeps the old one and Delete clears it. What already uses the same keys, in macOS, in most apps or in Toolchest, is said under it.
+- Shortcuts go by letter. On a French or Dvorak keyboard, ⌘Q is the key that types Q there.
 
 ### Finder
 
-- `Cut and paste files`: ⌘X then ⌘V moves files. ⌘X becomes ⌘C and is remembered as a cut; ⌘V becomes ⌘⌥V (Move Item Here) only while the clipboard still holds those files. Only in Finder's file list, never in a text field (rename, search, Go to Folder).
-- `Return opens, F2 renames`: Return becomes ⌘↓; F2 becomes Return. On Mac keyboards F2 needs fn unless "Use F1, F2… as standard function keys" is on.
-- `Reopen closed window`: ⇧⌘T reopens the last closed Finder window or tab (up to 20, newest first, skipping deleted folders). It replaces Finder's own ⇧⌘T (Show Tab Bar). Closes are tracked from ⌘W and from the red button; the folder opens the way Finder's "open folders in tabs" preference says.
-- `New text file`: ⌥N creates `untitled.txt` (or `untitled 2.txt`…) in the current folder, selects it and starts renaming.
-- `Paste image or text as a file`: ⌘V with an image or text and no files on the clipboard saves `Pasted Image <date>.png` or `Pasted Text <date>.txt`.
-- `Right-click extras` (Finder extension "Toolchest Finder Extras"): Copy Path, Open in Warp (Terminal if Warp is missing), Open in VS Code (when installed), New File from Template… (templates live in `~/Library/Application Support/Toolchest/Templates`), Move To…, Copy To…, Color Tag, Name by Content…, Copy SHA-256, Remove Photo Location. Move and Copy never overwrite: a clash gets a numbered name.
-- `Name by Content…`: the Apple Intelligence model on this Mac reads the selected files (text, Word, RTF, PDF, scans and images, up to 40 at a time) and proposes a real name for each, like `Northwind Invoice 8841 October 2026.txt`. You see every new name first, untick any you don't want and press Rename, and Undo puts them all back. Nothing leaves the Mac.
-- `Remove Photo Location`: never edits the original. It writes `<name> (no location).<ext>` next to it, keeps every other tag (dates, camera, orientation) and checks the copy has no GPS before keeping it.
+- **Cut and paste files.** ⌘X, then ⌘V in another folder, moves the files. Only in Finder's file list, never in a text field.
+- **Return opens, F2 renames.** Return opens what is selected. On Mac keyboards F2 needs fn unless "Use F1, F2… as standard function keys" is on.
+- **Reopen a closed window.** ⇧⌘T brings back the last closed Finder window or tab, up to 20, in place of Finder's own Show Tab Bar.
+- **New text file.** ⌥N makes `untitled.txt` in the folder you are in, ready to be named.
+- **Paste a picture or text as a file.** ⌘V saves it as `Pasted Image <date>.png` or `Pasted Text <date>.txt`. Copied files still paste as files.
+- **Right-click extras.** Copy Path, Open in Warp (Terminal if Warp is missing), Open in VS Code (when installed), New File from Template… (from `~/Library/Application Support/Toolchest/Templates`), Move To…, Copy To…, Color Tag, Name by Content…, Copy SHA-256 and Remove Photo Location. Nothing is ever overwritten: a clash gets a number. When Toolchest is not running, the first click starts it and does the job. With the extras off, the menu stays clean.
+- **Name by Content…** The Apple Intelligence model on this Mac reads the selected files (text, Word, RTF, PDF, scans and images, up to 40 at a time) and proposes a real name for each, like `Northwind Invoice 8841 October 2026.txt`. You see every new name first, change any of them, untick what you don't want and press Rename. Undo puts them all back.
+- **Remove Photo Location** never touches the original. It writes `<name> (no location).<ext>` next to it, keeps every other tag and checks that the copy has no GPS before keeping it.
 
-The extension is sandboxed and does only Copy Path itself. Everything else goes to the app over a private channel, a Mach message port plus a fresh 256-bit secret in an owner-only file, and web pages and sandboxed apps can reach neither. Toolchest has no URL scheme. The app then checks again that the module and feature are on, Finder is in front, and every path is in Finder's selection or the folder it shows. Files are never overwritten or written through a symlink. Details: [SECURITY.md](SECURITY.md).
+The extension is sandboxed and does only Copy Path itself. Everything else goes to the app over a private channel that web pages and sandboxed apps cannot reach, and the app checks again that Finder is in front and that every path is in Finder's selection or the folder it shows. Details: [SECURITY.md](SECURITY.md).
 
 ### Windows & Dock
 
-- `Hold ⌘Q to quit`: ⌘Q needs a hold (a ring fills next to the pointer; 0.6 s by default, 0.3 to 1.5 s in Settings) or a double press. Add apps under **Also guard ⌘W in** to give ⌘W the same guard. Finder and Toolchest are exempt.
-- `Isolate window`: a hotkey hides every other app.
-- `Click the active app's icon`: clicking the Dock icon of the app you are in hides it, minimizes its windows or cycles them (your choice).
-- `Middle-click quits`: middle-click a Dock icon and hold, or click twice, to quit that app. Finder and Toolchest are exempt.
-- `Green button fills the screen`: click it to fill the visible screen; click again to restore. ⌥-click enters full screen.
+- **Hold ⌘Q to quit.** A ring fills next to the pointer while you hold (0.6 s, or 0.3 to 1.5 s in Settings). Pressing twice works too. Add apps to give ⌘W the same guard. Finder and Toolchest are left alone.
+- **Isolate Window.** A hotkey hides every other app. The same again brings back the ones it hid.
+- **Green button fills the screen.** Click it to fill the visible screen, click again to go back. ⌥-click enters full screen, and in full screen the button leaves it as ever.
+- **Click the active app's Dock icon.** It hides the app, minimizes its windows or cycles through them, as you choose. An app with no window open keeps the Dock's own click.
+- **Middle-click a Dock icon to quit.** Hold the button, or click twice. Moving off the icon calls it off.
 
 ### Keyboard
 
-- `Caps Lock is Hyper`: Caps Lock acts as ⌃⌥⇧⌘. Toolchest maps Caps Lock to F18 per keyboard (the `UserKeyMapping` property `hidutil` sets) and its event tap turns F18 into the four modifiers. Caps Lock stops toggling capitals while this is on.
-- `Tap for Escape`: a quick lone tap of Caps Lock sends Esc.
-- `App hotkeys`: a key opens or focuses an app; pressing it again hides it.
-- `Drop-down Finder` and `Drop-down terminal`: a key brings Finder or Warp (Terminal if Warp is missing) to the top of the screen, 45% of its height by default (25% to 90% in Settings); press again to hide.
-- `Shortcut Inspector`: record a shortcut and see which running apps have a menu item for it.
+- **Caps Lock is a Hyper key.** Held, it is ⌃⌥⇧⌘ all at once, for hotkeys no app uses. It no longer types capitals while this is on. A quick tap on its own can send Esc.
+- **App hotkeys.** A key opens an app or brings it forward. The same key again hides it.
+- **Drop-down Finder** and **Drop-down terminal.** A key brings a window of Finder or Warp (Terminal if Warp is missing) down from the top of the screen, at 25% to 90% of its height. The same key sends it back to the place and size it had.
+- **Shortcut Inspector.** Press a shortcut and see which open apps have it in a menu.
 
 ### Screen
 
-- `Capture Text`: drag over any region (text, images, PDFs) and its text is copied. Vision, accurate mode, automatic language detection, on device.
-- `Tidy captured text` (off by default): joins lines broken mid-sentence, removes line-end hyphens and extra spaces before copying. Plain rules, no AI, so text inside a screenshot can't steer it; it never adds, drops or changes a word.
-- `Capture and Translate`: the same, then Apple's Translation on device, shown in a panel with Copy. **Translate into** takes the system language or one of 16 others. A language pair that is not downloaded yet shows the system download prompt.
-- `Capture and Summarize` (Apple Intelligence): shows a summary labelled as model output next to the exact text, with separate Copy Exact Text and Copy Summary buttons. Model output is never put on the clipboard unless you press Copy Summary.
-- `Scan QR codes and barcodes`: from a region or the clipboard image (**Scan Clipboard Image** in the menu). The result shows before anything opens, and only `http` and `https` links get an Open button.
-- `Color Picker`: the system color sampler; copies Hex, RGB or OKLCH.
+- **Capture Text.** Drag over anything on screen, a picture or a video too, and its text is copied, column by column in the order you would read it. **Join broken lines** copies whole paragraphs instead of the lines on screen and mends split words. No word is changed.
+- **Capture and Translate.** The same, translated on this Mac with Apple's Translation, in a panel with a Copy button. Into the Mac's language or one of 16 others. A language that is not downloaded yet brings up macOS's own download prompt.
+- **Capture and Summarize** (Apple Intelligence). A short summary under the exact text, labelled as model output. It is never copied unless you press Copy Summary.
+- **Scan QR codes and barcodes.** From the screen, or from a picture you copied. You see the result before anything opens, and only `http` and `https` links get an Open button.
+- **Color Picker.** Click any pixel to copy its color as Hex, RGB or OKLCH.
 
 ### Audio
 
-- `Music stays shut`: when Music launches within 1.5 s of a media key, or with no click or key press in the 2 s before (headphones and Bluetooth play commands reach macOS without a key event), Toolchest quits that new Music process. A Music you open from the Dock, Finder, Spotlight or a terminal stays open.
-- `Mic mute`: a hotkey and a menu bar indicator (click it to toggle) mute the default input through Core Audio. The mute follows you to a new default input.
-- `Mute while typing in a call` (off by default): while the mic is in use, typing mutes it, and it unmutes 0.8 s after you stop.
-- `Switch devices with a shortcut`: hotkeys cycle outputs and inputs in name order, with an on-screen card.
-- `Cap volume after wake`: if the Mac wakes louder than the cap (50% by default), the volume drops to it.
+- **Mute the microphone.** A hotkey, and a menu bar icon that always shows whether you can be heard (click it to switch). The mute follows you to another microphone.
+- **Mute while I type.** During a call, typing mutes the microphone until you stop.
+- **Switch devices with a hotkey.** Step through your speakers, headphones and microphones.
+- **Cap the volume after sleep.** When the Mac wakes louder than you chose (50% at first), the volume goes down, also on headphones that come back a few seconds later.
+- **Music stays shut.** Closes Music when a media key or your headphones open it. Opening it yourself still works.
 
 ### Utilities
 
-- `Keep Awake`: a power assertion that stops idle display and system sleep for 15 min, 30 min, 1, 2 or 5 hours, or until turned off. The submenu lists Off and the lengths with a checkmark on the current choice; the running countdown sits under it. Its hotkey keeps the Mac awake until you press it again.
-- `Cleaning Mode`: black overlay on every screen that swallows keyboard, trackpad, mouse and media keys. Hold Esc for 2 s to exit; it always ends after 60 s, and when the Mac sleeps or locks. The 60 s limit is enforced twice (a main-thread timer and the input gate itself, which lets every event through after the deadline even if the app stalls), the overlay ignores the mouse, and it refuses to start without Accessibility.
-- `Dark Mode and desktop icons`: switch Dark Mode (through System Events) and show or hide desktop icons (Finder's `CreateDesktop`, which relaunches Finder) from the menu bar.
-- `Clear the clipboard` (off by default): clears an item Toolchest saw being copied once it is older than the set age (30 s to 10 min), and on sleep or screen lock. It never clears while ⌘ is held or right after a paste, and never something copied after Toolchest's item.
-- `Notification shortcuts`: hotkeys to clear all notifications or open the top one, through Notification Center's Accessibility tree.
+- **Keep Awake.** Keeps the Mac and its screen on for 15 or 30 minutes, 1, 2 or 5 hours, or until you stop it. The menu shows the time left.
+- **Cleaning Mode.** Black screens, and a keyboard, trackpad and mouse that do nothing, so you can wipe them. Hold Esc for 2 seconds to leave. It always ends after a minute, and when the Mac sleeps or locks.
+- **Dark Mode and desktop icons.** Switch either one from the menu. Desktop icons restart Finder.
+- **Clear the clipboard.** Forgets what you copied after 30 seconds to 10 minutes, and when the Mac sleeps or locks. Never while you paste, and never something you copied before switching this on.
+- **Clear and open notifications.** Hotkeys for the notifications on screen.
 
 ### Mail & Notes
 
-- `Copy message link`: copies a `message://` link to the selected message. Opening the link jumps to that message in Mail.
-- `Copy note link`: Notes exposes no link through scripting, so Toolchest presses Notes' own Copy Link command for the selected note when Notes offers it.
+- **Copy a message's link.** A `message://` link that opens the selected Mail message again.
+- **Copy a note's link.** The selected note's own link, through Notes' own Copy Link command, when Notes offers one.
 
-Both only read from apps that are already open; Toolchest never launches Mail or Notes.
+Both read only from apps that are already open.
 
 ### Shortcuts, Focus, Controls and Widgets
 
-- `Shortcuts and Spotlight`: 25 App Intents cover every module. An action whose module or feature is off stops and says which switch to turn on. Recognize Text in Image, Summarize Text and Translate Text work on what you hand them, with no screen capture and no switch. Siri knows ten actions ("Keep my Mac awake with Toolchest").
-- `Focus filter`: add Toolchest to a Focus in System Settings > Focus to mute the mic, guard ⌘Q in every app, or keep the Mac awake while it's on. Ending the Focus undoes only what the filter changed.
-- `Controls` for Control Center and the menu bar: Keep Awake, Mute Microphone, Next Output Device, Cleaning Mode, Hyper Key.
-- `Widgets` for the desktop: Keep Awake (countdown and switch) and Audio Devices (output, input, mic mute button).
+- **Shortcuts and Spotlight.** 25 actions cover every module, and Siri knows ten of them. An action whose tool is off says which one to switch on. Recognize Text in Image, Summarize Text and Translate Text work on what you hand them.
+- **Focus filter.** Mute the microphone, guard ⌘Q in every app, or keep the Mac awake while a Focus is on. The end of the Focus undoes only what the filter changed.
+- **Controls** for Control Center and the menu bar: Keep Awake, Mute Microphone, Next Output Device, Cleaning Mode, Hyper Key.
+- **Widgets** for the desktop: Keep Awake and Audio Devices.
 
-Controls and widgets live in a sandboxed extension that talks to the running app over the same kind of private channel as the Finder extension (its own port and secret). Turning on the Hyper Key control or action also turns on the Keyboard module. While Toolchest is not running, controls show off and widgets ask you to open it.
+macOS 27.3 runs these only for an app signed by a developer team, so in these releases they do not run there yet. See [Limits](#limits).
 
-### App Windows and Menus
+### Windows, Menus and Pause
 
-Toolchest is a menu bar app with no Dock icon, in any state. Its menu opens with the app's name, then the items of what you turned on, **Modules**, **Settings…** (⌘,), **About Toolchest** and **Quit Toolchest** (⌘Q).
+Toolchest lives in the menu bar. While Settings or another of its windows is open, it has a Dock icon, a menu bar and a place in Command-Tab like any Mac app. Close the window and it goes back to the menu bar.
 
-While one of its windows is in front, the standard menus show: **Toolchest**, **Edit** (so every text field works), **Window** and **Help**. **Toolchest Help** opens Settings > About, which has a **Using Toolchest** section. Esc closes About, the permission card and the result panels.
+- The menu holds the tools you switched on, **Modules**, **Pause Toolchest**, **Settings…** (⌘,), **About Toolchest** and **Quit Toolchest** (⌘Q).
+- **Pause Toolchest** gives keys, clicks and hotkeys back to the Mac until you switch it off, for a game or another keyboard tool. The menu still works.
+- Settings opens on **Tools**, everything at a glance, with one page per module below it, then General, Permissions and About.
+- You can hide the menu bar icon in General. Open Toolchest again from Spotlight or Finder to reach Settings.
+- Launch at login starts on. It is set up when you close the welcome window, and its switch is there and in General.
 
-Settings has General, one pane per module, Permissions and About, and remembers its size and position. Opening Toolchest again from Finder or Spotlight shows the welcome window until you finish it, and Settings after that, so everything stays reachable even if you hide the menu bar icon. A second launch hands over to the running copy and quits.
+### Nobody Gets Locked Out
 
-Launch at login starts on: the first launch registers it, and the welcome window and Settings show the real state. To turn it off, use the switch in Settings > General or System Settings > General > Login Items & Extensions.
-
-Quitting, `kill` included, puts back every system change Toolchest made: the key mapping, power assertions, overlays and the extension secrets.
+A tool that handles your keys has to let go of them when something goes wrong. When macOS switches Toolchest's key handling off, when a key release goes missing, when a password field takes the keyboard, or when the Mac sleeps or locks, everything Toolchest holds is let go. If Toolchest crashes while Caps Lock is a Hyper key, a helper that sleeps until then gives Caps Lock back. Quitting, `kill` included, puts back everything it changed. The full list is in [docs/SPEC.md](docs/SPEC.md#4-nobody-gets-locked-out-hard-rule).
 
 ### Look and Feel
 
-- `Haptic feedback` (Settings > General, on by default): a light Force Touch tap when a hold ring starts, a guarded quit fires, a region is picked, a module flips, a shortcut is recorded or Cleaning Mode ends. Only felt with a finger on the trackpad.
-- Motion follows Reduce Motion: no springs, and drop-down windows appear at once. Low Power Mode and a hot Mac also skip the drop-down animation. Contrast follows Increase Contrast.
-- Toolchest draws its own windows, cards and bars in [IBM Plex Sans](https://github.com/IBM/plex), Copyright © 2017 IBM Corp. with Reserved Font Name "Plex", bundled unmodified under the [SIL Open Font License 1.1](Resources/Fonts/OFL.txt). Native macOS controls keep the system font.
+- **Trackpad feedback** (General, on at first): a light tap when a ⌘Q hold starts and ends, a module flips, a hotkey is recorded or Cleaning Mode ends.
+- Motion follows Reduce Motion. Low Power Mode and a hot Mac also skip the drop-down animation. Contrast follows Increase Contrast.
+- Toolchest draws its own windows and cards in [IBM Plex Sans](https://github.com/IBM/plex), Copyright © 2017 IBM Corp. with Reserved Font Name "Plex", bundled unmodified under the [SIL Open Font License 1.1](Resources/Fonts/OFL.txt).
 
 ## Requirements
 
@@ -165,52 +165,55 @@ Quitting, `kill` included, puts back every system change Toolchest made: the key
 
 ## Permissions
 
-Every permission is optional and belongs to the features that need it.
+Every permission is optional and belongs to the tools that need it. The welcome window and Settings > Permissions list only what the tools you switched on need.
 
 | Permission | Needed by |
 | --- | --- |
-| Accessibility | Finder keys, quit guard, Dock clicks, green button, Hyper key, mute while typing, clipboard clearing, Cleaning Mode, notification shortcuts, drop-down windows, note links, Shortcut Inspector |
-| Input Monitoring | Hyper key and mute while typing (listening for key presses) |
-| Screen & System Audio Recording | Capture Text, Capture and Translate, Capture and Summarize, code scanning from the screen |
-| Automation: Finder | current folder for new files, pasted files and reopening windows; checking the selection for right-click extras |
-| Automation: System Events | Dark Mode |
-| Automation: Mail | Mail message links |
-| Finder extension (Login Items & Extensions) | right-click extras |
+| **System & App Protection Override** | The keys in Finder, Hold ⌘Q, Dock clicks, the green button, the Hyper key, drop-down windows, Mute while I type, Cleaning Mode, clearing the clipboard, notifications, note links and the Shortcut Inspector. This is macOS 27.3's name for full Accessibility access. macOS 27.0 to 27.2 calls it **Device Control and Data Access**, and macOS 26 **Accessibility** |
+| **Screen & System Audio Recording** | Capture Text, Capture and Translate, Capture and Summarize, and codes on screen. Only the part you drag over is read, and no audio is recorded |
+| **Automation: Finder** | The folder you are in, for new files, pasted files and reopening windows, and your selection, for the right-click extras |
+| **Automation: System Events** | Dark Mode |
+| **Automation: Mail** | Message links |
+| **Finder extension** | The right-click extras. Settings > Finder has the button to the list macOS keeps it in |
 
-**Welcome window.** The first launch opens a window with one row per permission, each with a live status and an **Allow…** button, then a **Launch at login** switch and **Done**. **Allow…** asks macOS through its own request API, so macOS adds Toolchest to the list and shows its prompt; you never press "+" in System Settings. After a refusal the button turns into **Open System Settings** for the exact pane. Each row reads **Allowed** the moment access arrives, with no relaunch. **Automation: Mail** can only be asked while Mail is open, because Toolchest never starts it.
+Each has an **Allow…** button. System Settings opens with Toolchest's window beside it, which says what to press and shows a check mark the moment it is done. For the first one on macOS 27.3 that is:
+
+1. Click **+** under the list and choose **Toolchest**, under Recently Requested.
+2. Choose **Override System Protections** and confirm. **Choose Apps** is not enough, since the tools work with every app.
+
+macOS asks about Automation on the spot, the first time a tool uses it. About once a month it also asks whether Toolchest may go on reading the screen, and a capture waits until you choose **Allow**.
+
+A tool without its permission waits, and everything else works. Settings marks its module and shows the button on its page. If you use such a tool, a window opens with the same button and then carries on.
 
 <p align="center">
-  <img src="assets/welcome.png" width="460" alt="Toolchest's welcome window with one row per permission, a Launch at login switch and a Done button">
+  <img src="assets/welcome.png" width="460" alt="Toolchest's welcome window with eight tools to choose from and a Launch at login switch">
 </p>
 
-Done, Esc and the close button all end the welcome window the same way, and it never returns on its own. To see it again, use **Show Again** on the **Welcome window** row in Settings > Permissions. That also lets Toolchest ask macOS for each permission again.
+To see the welcome window again, use **Show Again** in Settings > Permissions.
 
-**At first need.** If a feature needs a permission that is missing, Toolchest asks macOS right then and waits until its prompt has been answered. If access is still missing, a card says so ("Cleaning Mode isn't allowed yet") with one button: **Allow…** if macOS was not able to ask, **Open System Settings** after a refusal. The card names the permission the way System Settings does and closes itself once access arrives. The feature pauses meanwhile (the menu shows "Needs Accessibility…"); it never half-works.
-
-**Settings > Permissions** shows each permission's live state with the same buttons. Toolchest never flips a privacy switch itself.
-
-**Finder extension.** The right-click menu needs Toolchest Finder Extras on in System Settings > General > Login Items & Extensions > Extensions > Finder, and the Finder module and Right-click extras on in Toolchest. **Turn On…** in Settings > Finder takes you there. If the menu stays missing, relaunch Finder: hold Option, right-click the Finder icon in the Dock and choose Relaunch.
+If the right-click menu stays missing after you turn on the extension, relaunch Finder: hold Option, right-click the Finder icon in the Dock and choose Relaunch.
 
 ## Privacy
 
 Everything runs on your Mac. Toolchest makes no network calls and has no accounts, analytics or telemetry. Text recognition (Vision), translation (Apple Translation), summaries and naming files by content (Apple Intelligence) all run on device.
 
-- Toolchest never records keystrokes or clipboard contents. Its event tap matches only the few key combinations of the features you turned on and passes everything else through untouched; it exists only while such a feature is on.
-- Clearing the clipboard looks at the pasteboard change count, never at what was copied.
-- Hotkeys use `RegisterEventHotKey`, which needs no permission and costs nothing while idle. Everything else is event-driven; no polling timers run while idle.
-- Settings live in `~/Library/Preferences/info.gabrimatic.toolchest.plist`. Templates and the extension secrets (deleted on quit) live in `~/Library/Application Support/Toolchest`.
+- Toolchest never records keystrokes or clipboard contents. It watches only for the few key combinations of the tools you switched on and passes everything else through untouched, and it watches at all only while such a tool is on.
+- Clearing the clipboard looks at whether it changed, never at what was copied.
+- At rest nothing polls: Toolchest reacts to keys, clicks and what macOS announces.
+- It uses one private system call, loaded at run time, to read a permission's state without a prompt. Without it the public calls decide.
+- Settings live in `~/Library/Preferences/info.gabrimatic.toolchest.plist`. Templates and the extension channel's files live in `~/Library/Application Support/Toolchest`.
 
 Trust boundaries: [SECURITY.md](SECURITY.md).
 
 ## Limits
 
-- **Finder.** The current folder is the front Finder window's folder, or the Desktop when no window is open. Windows that show Recents, AirDrop or a search have no folder, so ⌥N and paste as file say so. Name by Content reads images and scanned PDFs on macOS 27; on macOS 26 it names files that hold text.
-- **Windows & Dock.** Dock clicks are read through the Dock's Accessibility tree, so Dock folders and stacks are ignored. The green button covers windows whose button reports itself as a full-screen button; apps with a plain zoom button keep their behavior. Some apps limit their own window size.
-- **Keyboard.** The Caps Lock mapping lives until reboot. Toolchest adds only its own entry and keeps your mappings of other keys. It removes the entry when the feature turns off, when Toolchest quits, and on the next launch after a crash, and applies it again when a keyboard connects or the Mac wakes. Windows cannot be placed above the menu bar, so a drop-down grows from under it. The Shortcut Inspector sees menu items only: shortcuts an app handles without a menu item, items an app adds only while a menu is open, and other apps' global hotkeys are invisible to it.
-- **Screen.** Translation covers the pairs Apple's Translation supports, and the Translate Text action needs the pair downloaded already.
-- **Audio.** The Music check is a timing heuristic; a launch with no input at all (Siri, a Shortcut, a script) is treated as automatic. Devices without a settable mute control can't be muted, and Toolchest says so.
-- **Utilities.** Notification shortcuts reach notifications currently on screen (or with Notification Center open) and depend on the action names macOS exposes. Clipboard copies are noticed from ⌘C, ⌘X and clicks; something copied by a script without any input is not tracked, so it is never cleared.
-- **Focus.** The filter keeps the Mac awake only while the Keep Awake feature is on.
+- **Finder.** Windows that show Recents, AirDrop or a search have no folder, so ⌥N and pasting as a file say so there. Name by Content reads images and scanned PDFs on macOS 27; on macOS 26 it names files that hold text.
+- **Windows & Dock.** Dock folders and stacks are ignored. Apps whose green button only zooms keep it that way, and some apps limit their own window size.
+- **Keyboard.** While a password field has the keyboard, macOS keeps every key from every other app, so the key tools rest until it is closed. Windows cannot be placed above the menu bar, so a drop-down grows from under it. The Shortcut Inspector sees menu items only.
+- **Screen.** Translation covers the languages Apple's Translation supports.
+- **Audio.** The Music check goes by timing: a launch with no click or key before it, from Siri or a script, counts as automatic. A microphone without a mute that macOS can set cannot be muted, and Toolchest says so.
+- **Utilities.** Notifications are reached only while they are on screen or Notification Center is open. Something a script copies without a key or a click is not noticed, so it is not cleared.
+- **Shortcuts, Focus, controls and widgets.** macOS 27.3 runs an app's Shortcuts actions, Focus filter, controls and widget buttons only when the app is signed by a developer team, so in these releases they do not run there yet.
 - **Left out on purpose.** Grayscale, Night Shift, True Tone and Low Power Mode switches have no public macOS API. Left out for safety: quitting idle apps, quit all apps, switching the default browser without the macOS prompt, AirDrop auto-accept or auto-move, archiving or renaming Downloads, private trackpad gestures, and exporting settings between Macs.
 
 Every system capability Toolchest uses and the ones it leaves out: [docs/PLATFORM.md](docs/PLATFORM.md).
@@ -229,7 +232,7 @@ cd toolchest
 
 ## Uninstall
 
-1. Quit Toolchest from its menu bar icon. This puts back the Caps Lock mapping and every other change Toolchest made.
+1. Quit Toolchest from its menu. This puts back Caps Lock and every other change it made.
 2. Delete Toolchest from Applications. The login item goes with the app.
 3. Delete its settings and files:
 
@@ -237,6 +240,8 @@ cd toolchest
 defaults delete info.gabrimatic.toolchest
 rm -rf "$HOME/Library/Application Support/Toolchest"
 ```
+
+To clear what macOS keeps, select Toolchest in **System Settings > Privacy & Security > System & App Protection Override** and **Screen & System Audio Recording** and press the minus button.
 
 ## Contributing
 
@@ -248,7 +253,7 @@ MIT. See [LICENSE](LICENSE).
 
 ## Trademarks
 
-Apple, Mac, macOS, Finder, Mail, Notes, Music, Terminal, Spotlight, Siri, Shortcuts, Control Center, Apple Intelligence, Force Touch, Xcode and Swift are trademarks of Apple Inc., IBM and Plex are trademarks of International Business Machines Corporation, VS Code is a trademark of Microsoft Corporation, Warp and Buy Me A Coffee are trademarks of their owners, and Toolchest is independent of all of them.
+Apple, Mac, macOS, Finder, Dock, Mail, Notes, Music, Terminal, Spotlight, Siri, Shortcuts, Control Center, Apple Intelligence, Force Touch, Xcode and Swift are trademarks of Apple Inc., IBM and Plex are trademarks of International Business Machines Corporation, VS Code is a trademark of Microsoft Corporation, Warp and Buy Me A Coffee are trademarks of their owners, and Toolchest is independent of all of them.
 
 ---
 
