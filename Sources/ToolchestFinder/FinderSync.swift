@@ -23,13 +23,14 @@ final class ToolchestFinderSync: FIFinderSync {
 
     override func menu(for menuKind: FIMenuKind) -> NSMenu? {
         guard menuKind == .contextualMenuForItems || menuKind == .contextualMenuForContainer else { return nil }
-        // The extras are off in Toolchest: items that do nothing have no place in the menu.
-        guard ToolchestIPC.readSecret(FinderIPC.secretURL) != nil else { return nil }
         let controller = FIFinderSyncController.default()
         let items = menuKind == .contextualMenuForItems ? (controller.selectedItemURLs() ?? []) : []
         let menu = NSMenu(title: "")
 
         menu.addItem(item(items.count > 1 ? "Copy Paths" : "Copy Path", #selector(copyPath(_:)), symbol: "doc.on.clipboard"))
+        // The rest needs Toolchest. With the extras off there, items that do nothing have no place in the menu,
+        // and Copy Path, which happens right here, stays.
+        guard ToolchestIPC.readSecret(FinderIPC.secretURL) != nil else { return menu }
         let terminal = Self.isInstalled("dev.warp.Warp-Stable", path: "/Applications/Warp.app") ? "Warp" : "Terminal"
         menu.addItem(item("Open in \(terminal)", #selector(openTerminal(_:)), symbol: "terminal"))
         if Self.isInstalled("com.microsoft.VSCode", path: "/Applications/Visual Studio Code.app") {

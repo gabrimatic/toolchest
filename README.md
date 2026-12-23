@@ -13,7 +13,7 @@ Toolchest is a free menu bar app for anyone who wants what macOS leaves out: cut
 [Website](https://gabrimatic.github.io/toolchest/) · [Download](https://github.com/gabrimatic/toolchest/releases/latest) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 <p align="center">
-  <img src="assets/hero.png" width="860" alt="Toolchest reading and translating text from the screen, summarizing it on the Mac, and eight more tools listed by what they do">
+  <img src="assets/hero.png" width="860" alt="Toolchest's Settings with a switch for each module, a panel with translated text from the screen, a summary written on the Mac, and eight more tools listed by what they do">
 </p>
 
 ## Install
@@ -56,8 +56,8 @@ On top of those: [25 Shortcuts actions, a Focus filter, Control Center controls 
 
 | | |
 |---|---|
-| <img src="assets/settings-keyboard.png" alt="Settings on the Keyboard page: the Hyper key, app hotkeys and drop-down windows, each with its switch"> | <img src="assets/capture-text.png" alt="Capture and Translate: a panel with German text, its English translation and a Copy button"> |
-| **Settings.** One page per module, one switch per tool. | **Capture and Translate.** Drag over any region; the translation opens beside the original. |
+| <img src="assets/settings-tools.png" alt="Settings on the Tools page: a live picture of three tools and a switch for each module"> | <img src="assets/capture-text.png" alt="Capture and Translate: a panel with German text, its English translation and a Copy button"> |
+| **Settings.** Everything at a glance, one page per module, one switch per tool. | **Capture and Translate.** Drag over any region; the translation opens beside the original. |
 | <img src="assets/summary.png" alt="Capture and Summarize: the exact text above a summary labelled as written by Apple Intelligence, with a Copy button for each"> | <img src="assets/cleaning-mode.png" alt="Cleaning Mode: a black screen with a ring around esc, and a line that says to hold it for 2 seconds to leave"> |
 | **Capture and Summarize.** The exact text next to a labelled on-device summary. | **Cleaning Mode.** Wipe the keyboard and trackpad; hold Esc to leave. |
 
@@ -76,11 +76,11 @@ After the first launch only two things are on: **Keep Awake** and **Color Picker
 - **Reopen a closed window.** ⇧⌘T brings back the last closed Finder window or tab, up to 20, in place of Finder's own Show Tab Bar.
 - **New text file.** ⌥N makes `untitled.txt` in the folder you are in, ready to be named.
 - **Paste a picture or text as a file.** ⌘V saves it as `Pasted Image <date>.png` or `Pasted Text <date>.txt`. Copied files still paste as files.
-- **Right-click extras.** Copy Path, Open in Warp (Terminal if Warp is missing), Open in VS Code (when installed), New File from Template… (from `~/Library/Application Support/Toolchest/Templates`), Move To…, Copy To…, Color Tag, Name by Content…, Copy SHA-256 and Remove Photo Location. Nothing is ever overwritten: a clash gets a number. When Toolchest is not running, the first click starts it and does the job. With the extras off, the menu stays clean.
+- **Right-click extras.** Copy Path, Open in Warp (Terminal if Warp is missing), Open in VS Code (when installed), New File from Template… (from `~/Library/Application Support/Toolchest/Templates`), Move To…, Copy To…, Color Tag, Name by Content…, Copy SHA-256 and Remove Photo Location. Nothing is ever overwritten: a clash gets a number. When Toolchest is not running, the first click starts it and does the job. With the extras off, only Copy Path stays.
 - **Name by Content…** The Apple Intelligence model on this Mac reads the selected files (text, Word, RTF, PDF, scans and images, up to 40 at a time) and proposes a real name for each, like `Northwind Invoice 8841 October 2026.txt`. You see every new name first, change any of them, untick what you don't want and press Rename. Undo puts them all back.
 - **Remove Photo Location** never touches the original. It writes `<name> (no location).<ext>` next to it, keeps every other tag and checks that the copy has no GPS before keeping it.
 
-The extension is sandboxed and does only Copy Path itself. Everything else goes to the app over a private channel that web pages and sandboxed apps cannot reach, and the app checks again that Finder is in front and that every path is in Finder's selection or the folder it shows. Details: [SECURITY.md](SECURITY.md).
+The extension is sandboxed and does only Copy Path itself, so that one stays for as long as the extension is on in System Settings. Everything else goes to the app over a private channel that web pages and sandboxed apps cannot reach, and the app checks again that Finder is in front and that every path is in Finder's selection or the folder it shows. Details: [SECURITY.md](SECURITY.md).
 
 ### Windows & Dock
 

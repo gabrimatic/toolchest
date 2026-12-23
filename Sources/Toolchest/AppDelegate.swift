@@ -168,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
 extension AppDelegate: ShellHost {
     var tagline: String { "Power tools for your Mac, in the menu bar." }
-    var welcomeLine: String { "Everything starts off. Switch on what you want, now or later." }
+    var welcomeLine: String { "Pick the tools you want. The rest stays out of the way." }
     var welcomeScene: AnyView { AnyView(ToolScene()) }
     var welcomeChoices: AnyView? { AnyView(WelcomeChoices(controller: controller)) }
 

@@ -40,7 +40,7 @@ What macOS 26/27 and this class of Mac (Apple silicon, ProMotion, Force Touch, n
 | Event taps, Accessibility | `CGEventTap`, AX | One tap on its own thread, only while a tool that needs it is on. It recovers by itself from being switched off, from lost key releases and from a lost permission |
 | HID key mapping | `IOHIDEventSystemClient`, `IOHIDManager`, `IOHIDSetModifierLockState` | Hyper key per keyboard, applied again when a keyboard connects, given back while the screen is locked and, by a sleeping helper process, after a crash |
 | Login item | `SMAppService` | Launch at login, registered when the welcome window closes |
-| Finder Sync | `FinderSync` | Right-click extras over an authenticated channel. The menu stays away while the tool is off |
+| Finder Sync | `FinderSync` | Right-click extras over an authenticated channel. While the tool is off, only Copy Path stays |
 
 ## Not adopted
 
