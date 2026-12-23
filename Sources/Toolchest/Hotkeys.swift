@@ -10,24 +10,46 @@ enum HotkeyAction: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .isolate: "Isolate window"
-        case .captureText: "Capture text"
-        case .translate: "Capture and translate"
-        case .summarize: "Capture and summarize"
-        case .scanCode: "Scan QR or barcode"
+        case .isolate: "Isolate Window"
+        case .captureText: "Capture Text"
+        case .translate: "Capture and Translate"
+        case .summarize: "Capture and Summarize"
+        case .scanCode: "Scan a code"
         case .pickColor: "Color Picker"
-        case .micMute: "Mute microphone"
-        case .cycleOutput: "Next output device"
-        case .cycleInput: "Next input device"
-        case .keepAwake: "Keep awake on or off"
-        case .cleaning: "Cleaning mode"
-        case .darkMode: "Dark Mode on or off"
+        case .micMute: "Mute the microphone"
+        case .cycleOutput: "Next sound output"
+        case .cycleInput: "Next microphone"
+        case .keepAwake: "Keep Awake"
+        case .cleaning: "Cleaning Mode"
+        case .darkMode: "Dark Mode"
         case .clearNotifications: "Clear notifications"
-        case .openNotification: "Open top notification"
-        case .mailLink: "Copy Mail message link"
-        case .noteLink: "Copy note link"
+        case .openNotification: "Open the top notification"
+        case .mailLink: "Copy a message’s link"
+        case .noteLink: "Copy a note’s link"
         case .dropdownFinder: "Drop-down Finder"
         case .dropdownTerminal: "Drop-down terminal"
+        }
+    }
+
+    /// The tool it belongs to: the hotkey is taken from the system only while that tool is on.
+    var tool: Tool {
+        switch self {
+        case .isolate: .isolate
+        case .captureText: .captureText
+        case .translate: .translate
+        case .summarize: .summarize
+        case .scanCode: .scanCode
+        case .pickColor: .colorPicker
+        case .micMute: .micMute
+        case .cycleOutput, .cycleInput: .deviceSwitch
+        case .keepAwake: .keepAwake
+        case .cleaning: .cleaning
+        case .darkMode: .toggles
+        case .clearNotifications, .openNotification: .notifications
+        case .mailLink: .mailLink
+        case .noteLink: .noteLink
+        case .dropdownFinder: .dropdownFinder
+        case .dropdownTerminal: .dropdownTerminal
         }
     }
 

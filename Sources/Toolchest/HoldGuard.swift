@@ -14,7 +14,8 @@ struct HoldGuard: Sendable {
         case showRing
         case hideRing(completed: Bool)
         case scheduleCheck(after: TimeInterval)
-        case hint(Target)
+        /// Explain the guard, unless a second press comes within this long.
+        case hint(Target, after: TimeInterval)
         case fire(Target)
     }
 
@@ -31,7 +32,10 @@ struct HoldGuard: Sendable {
 
     init(hold: TimeInterval) { self.hold = min(max(hold, 0.2), 3) }
 
-    var isHolding: Bool { if case .holding = state { true } else { false } }
+    /// Waiting for a second press.
+    var isArmed: Bool { if case .armed = state { true } else { false } }
+    /// What is held right now.
+    var held: Target? { if case .holding(let target, _) = state { target } else { nil } }
 
     mutating func press(_ target: Target, now: TimeInterval) -> [Action] {
         switch state {
@@ -56,7 +60,7 @@ struct HoldGuard: Sendable {
                 return [.hideRing(completed: true), .fire(target)]
             }
             state = .armed(target, until: now + doubleWindow)
-            return [.hideRing(completed: false), .hint(target)]
+            return [.hideRing(completed: false), .hint(target, after: doubleWindow)]
         case .fired:
             state = .idle
             return []

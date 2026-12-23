@@ -1,7 +1,6 @@
 import AppKit
-import ApplicationServices
+import Carbon.HIToolbox
 import SwiftUI
-import os
 import WidgetKit
 
 /// Owns the modules, applies settings to them, and routes hotkeys and tap signals.
@@ -18,42 +17,39 @@ final class AppController {
     @ObservationIgnored let finder = FinderModule()
     @ObservationIgnored let clipboard = ClipboardGuard()
     @ObservationIgnored private let keyboardWatcher = KeyboardWatcher()
+    @ObservationIgnored private let hyperGuard = HyperGuard()
+    @ObservationIgnored private var hyperCheck: Timer?
     @ObservationIgnored private var observers: [(NotificationCenter, NSObjectProtocol)] = []
-    @ObservationIgnored private let log = Logger(subsystem: "info.gabrimatic.toolchest", category: "app")
+    @ObservationIgnored private let log = AppFacts.log("app")
 
-    /// Bumped when a permission may have changed, so the UI re-reads permission state.
-    var permissionsToken = 0
-    /// Set when a feature needs the event tap but macOS refused it.
-    var tapUnavailable = false
     /// Hotkeys macOS refused because another app holds them.
-    var refusedHotkeys: [String] = []
+    private(set) var refusedHotkeys: Set<String> = []
     /// Bumped on Keep Awake and mic changes so menus and settings refresh.
-    var stateToken = 0
+    private(set) var stateToken = 0
     /// Called after every state change, for the menu bar icon.
     @ObservationIgnored var onStateChange: (() -> Void)?
-    /// The page Settings shows.
-    var settingsPage: SettingsPage = .general
-    /// Shows the welcome window (set by the app delegate).
-    @ObservationIgnored var onShowOnboarding: (() -> Void)?
 
     var settings: Settings { prefs.settings }
-
-    /// "Show Again": the welcome window shows again and every permission can be asked for again.
-    func resetOnboarding() {
-        Onboarding.reset()
-        permissionsToken += 1
-        onShowOnboarding?()
-    }
 
     /// The running controller, for App Intents (they run in Toolchest's process).
     static private(set) weak var current: AppController?
 
     /// What the active Focus asks for (see ToolchestFocusFilter). Kept across launches.
     private(set) var focus = FocusOverrides.load()
-    @ObservationIgnored private var focusMutedMic = false
+    /// Remembered across a restart, so the end of the Focus still lets go of the microphone.
+    @ObservationIgnored private var focusMutedMic: Bool {
+        get { UserDefaults.standard.bool(forKey: "focus.mutedMic") }
+        set { UserDefaults.standard.set(newValue, forKey: "focus.mutedMic") }
+    }
     @ObservationIgnored private var focusStartedKeepAwake = false
     @ObservationIgnored let widgetIPC = IPCServer(portName: WidgetIPC.portName, secretURL: WidgetIPC.secretURL)
     @ObservationIgnored private var widgetReload: DispatchWorkItem?
+    private enum Absence { case locked, otherUser }
+    /// Why this user is not at the Mac. Caps Lock is an ordinary key until all of it is over.
+    @ObservationIgnored private var absences: Set<Absence> = []
+    /// Caps Lock may be mapped. True at first, in case an earlier run ended without giving it back.
+    @ObservationIgnored private var mapped = true
+    @ObservationIgnored private var applied: (audio: AudioSettings, paused: Bool)?
 
     init(prefs: Prefs = Prefs()) {
         self.prefs = prefs
@@ -67,46 +63,40 @@ final class AppController {
         keepAwake.onChange = { [weak self] in self?.stateChanged() }
         audio.onChange = { [weak self] in self?.stateChanged() }
         keyboardWatcher.onKeyboardAdded = { [weak self] in
-            guard let self, self.settings.hyperActive, EventTap.shared.isRunning else { return }
+            guard let self, self.hyperRuns else { return }
             HyperMapping.apply()
         }
         prefs.onChange = { [weak self] _ in self?.apply() }
 
         let workspace = NSWorkspace.shared.notificationCenter
-        observe(workspace, NSWorkspace.didActivateApplicationNotification) { [weak self] note in
+        observe(workspace, NSWorkspace.didActivateApplicationNotification) { note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             EventTap.shared.setFrontmost(bundleID: app?.bundleIdentifier, pid: app?.processIdentifier ?? 0)
-            _ = self
         }
         observe(workspace, NSWorkspace.didLaunchApplicationNotification) { [weak self] note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            if app?.bundleIdentifier == "com.apple.finder" { self?.finder.finderRelaunched() }
+            if app?.bundleIdentifier == Automation.finder { self?.finder.finderRelaunched() }
         }
-        observe(workspace, NSWorkspace.willSleepNotification) { [weak self] _ in self?.lockedOrSleeping() }
+        observe(workspace, NSWorkspace.willSleepNotification) { [weak self] _ in self?.left() }
         observe(workspace, NSWorkspace.didWakeNotification) { [weak self] _ in
             self?.keepAwake.expireIfDue()
+            EventTap.shared.freshen()
             // Keyboards come back as new HID services after sleep.
-            guard let self, self.settings.hyperActive, EventTap.shared.isRunning else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { HyperMapping.apply() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if self?.hyperRuns == true { HyperMapping.apply() } }
         }
+        observe(workspace, NSWorkspace.sessionDidResignActiveNotification) { [weak self] _ in self?.left(); self?.setAway(.otherUser, true) }
+        observe(workspace, NSWorkspace.sessionDidBecomeActiveNotification) { [weak self] _ in self?.setAway(.otherUser, false) }
         let distributed = DistributedNotificationCenter.default()
-        observe(distributed, Notification.Name("com.apple.screenIsLocked")) { [weak self] _ in self?.lockedOrSleeping() }
-        observe(distributed, Notification.Name("com.apple.accessibility.api")) { [weak self] _ in
-            // Posted when any app's Accessibility grant changes; the change lands a moment later.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                MainActor.assumeIsolated {
-                    self?.permissionsToken += 1
-                    self?.apply()
-                }
-            }
-        }
+        observe(distributed, Notification.Name("com.apple.screenIsLocked")) { [weak self] _ in self?.left(); self?.setAway(.locked, true) }
+        observe(distributed, Notification.Name("com.apple.screenIsUnlocked")) { [weak self] _ in self?.setAway(.locked, false) }
+        observe(distributed, Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)) { _ in EventTap.shared.setLayout(.current) }
+        EventTap.shared.setLayout(.current)
 
         let front = NSWorkspace.shared.frontmostApplication
         EventTap.shared.setFrontmost(bundleID: front?.bundleIdentifier, pid: front?.processIdentifier ?? 0)
 
-        // A previous run that crashed may have left Caps Lock mapped to F18.
-        if !settings.hyperActive { HyperMapping.revert() }
-        apply()
+        // A Focus that was on when Toolchest quit still is.
+        if focus == FocusOverrides() { apply() } else { applyFocus(focus) }
     }
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ block: @escaping @MainActor (Notification) -> Void) {
@@ -117,72 +107,97 @@ final class AppController {
         observers.append((center, token))
     }
 
-    private func lockedOrSleeping() {
+    /// Nobody is at the Mac any more.
+    private func left() {
         if settings.clipboardClearActive { clipboard.clearSeenNow() }
-        if cleaning.isActive { cleaning.stop() }
+        cleaning.stop()
+        windows.cancelHold()
+    }
+
+    private func setAway(_ why: Absence, _ now: Bool) {
+        let before = absences
+        if now { absences.insert(why) } else { absences.remove(why) }
+        guard before.isEmpty != absences.isEmpty else { return }
+        if absences.isEmpty { EventTap.shared.freshen() }
+        apply()
     }
 
     func shutdown() {
         cleaning.stop()
         keepAwake.stop(notify: false)
+        audio.shutdown()
+        EventTap.shared.update(TapConfig())
         HyperMapping.revert()
-        finder.ipc.stop()
+        hyperGuard.stop()
+        finder.shutdown()
         widgetIPC.stop()
         HotkeyCenter.shared.unregisterAll()
+        // They ask once more, find nobody, and say so instead of showing what was true a while ago.
+        WidgetCenter.shared.reloadAllTimelines()
+        ControlCenter.shared.reloadAllControls()
     }
 
     // MARK: Applying settings
 
+    private var hyperRuns: Bool { settings.hyperActive && absences.isEmpty && EventTap.shared.isRunning }
+
+    /// The permissions that tools which are on still wait for.
+    var waitingFor: [AccessItem] { Module.allCases.flatMap { ToolAccess.missing(in: $0, settings) }.reduce(into: []) { list, item in
+        if !list.contains(where: { $0.id == item.id }) { list.append(item) }
+    } }
+
     func apply() {
-        let s = settings
+        let s = settings, running = !s.general.paused
         Haptics.enabled = s.general.haptics
+        ToolAccess.want(s.needs())
         windows.apply(s.windows)
         keyboard.settings = s.keyboard
         screen.settings = s.screen
-        audio.apply(s.audio)
-        finder.apply(s.finder)
+        // A slider in one page must not restart the tools of another.
+        if applied?.audio != s.audio || applied?.paused != !running {
+            applied = (s.audio, !running)
+            audio.apply(s.audio, automatic: running)
+        }
+        finder.apply(s.finder, keys: running)
         clipboard.age = s.utilities.clipboardAge
-        if !s.clipboardClearActive { clipboard.reset() }
-        if !(s.utilities.enabled && s.utilities.keepAwake) && keepAwake.isActive { keepAwake.stop() }
+        if s.clipboardClearActive { clipboard.start() } else { clipboard.stop() }
+        if !s.isOn(.keepAwake), keepAwake.isActive { keepAwake.stop() }
 
         var config = TapConfig()
-        if s.finder.enabled {
-            config.finder = .init(cutPaste: s.finder.cutPaste, returnOpens: s.finder.returnOpens, reopen: s.finder.reopenClosed,
-                                  newFile: s.finder.newTextFile, pasteAsFile: s.finder.pasteAsFile)
+        if running {
+            if s.finder.enabled {
+                config.finder = .init(cutPaste: s.finder.cutPaste, returnOpens: s.finder.returnOpens, reopen: s.finder.reopenClosed,
+                                      newFile: s.finder.newTextFile, pasteAsFile: s.finder.pasteAsFile)
+            }
+            config.quitGuard = s.isOn(.quitGuard) || focus.quitGuard
+            config.closeGuardApps = s.isOn(.quitGuard) ? Set(s.windows.closeGuardBundleIDs) : []
+            config.hyper = s.hyperActive
+            config.hyperEscapeOnTap = s.keyboard.hyperEscOnTap
+            config.dockClick = s.isOn(.dockClick)
+            config.dockMiddle = s.isOn(.dockMiddleQuit)
+            config.greenFill = s.isOn(.greenFill)
+            config.watchClipboard = s.clipboardClearActive
+            config.watchTyping = s.autoMuteActive
         }
-        config.quitGuard = s.quitGuardActive || focus.quitGuard
-        config.closeGuardApps = s.quitGuardActive ? Set(s.windows.closeGuardBundleIDs) : []
-        config.hyper = s.hyperActive
-        config.hyperEscapeOnTap = s.keyboard.hyperEscOnTap
-        config.dockClick = s.dockClickActive
-        config.dockMiddle = s.dockMiddleActive
-        config.greenFill = s.greenFillActive
-        config.watchClipboard = s.clipboardClearActive
-        config.watchTyping = s.autoMuteActive
+        // Without full access the tools wait, and their pages say so.
+        if !EventTap.shared.update(ToolAccess.isAllowed(.accessibility) ? config : TapConfig()) { log.error("no event tap") }
+        if !config.quitGuard, !config.dockMiddle { windows.cancelHold() }
 
-        let tapOK: Bool
-        if config.isEmpty {
-            EventTap.shared.update(config)
-            tapOK = true
-        } else if AXIsProcessTrusted() {
-            tapOK = EventTap.shared.update(config)
-        } else {
-            EventTap.shared.update(TapConfig())
-            tapOK = false
-        }
-        tapUnavailable = !tapOK
-
-        // Caps Lock only becomes F18 while the tap is there to turn F18 into Hyper.
-        if s.hyperActive && tapOK && EventTap.shared.isRunning {
+        // Caps Lock only becomes F18 while the tap is there to turn F18 into Hyper. The helper that gives
+        // it back after a crash is there first.
+        if hyperRuns {
+            hyperGuard.start()
+            HyperMapping.turnOffCapitals()
             if !HyperMapping.apply() { log.error("Hyper mapping not applied") }
             keyboardWatcher.start()
-        } else {
+            mapped = true
+        } else if mapped {
             HyperMapping.revert()
+            hyperGuard.stop()
             keyboardWatcher.stop()
+            mapped = false
         }
-
-        HotkeyCenter.shared.apply(hotkeyBindings(s))
-        refusedHotkeys = HotkeyCenter.shared.failed
+        applyHotkeys()
         stateChanged()
     }
 
@@ -201,20 +216,19 @@ final class AppController {
 
     // MARK: Focus
 
+    /// Puts what a Focus asks for in place, and takes back only what it changed when it ends.
     func applyFocus(_ overrides: FocusOverrides) {
         focus = overrides
         overrides.save()
-        if let device = CoreAudioHAL.defaultDevice(input: true) {
-            if overrides.muteMicrophone && !audio.currentInputMuted {
-                if CoreAudioHAL.setMuted(device, input: true, true) { focusMutedMic = true }
-            } else if !overrides.muteMicrophone && focusMutedMic {
-                CoreAudioHAL.setMuted(device, input: true, false)
-                focusMutedMic = false
-            }
+        if overrides.muteMicrophone, !audio.currentInputMuted {
+            focusMutedMic = audio.setMicMuted(true)
+        } else if !overrides.muteMicrophone, focusMutedMic {
+            if audio.currentInputMuted { audio.setMicMuted(false) }
+            focusMutedMic = false
         }
-        if overrides.keepAwake && !keepAwake.isActive {
+        if overrides.keepAwake, settings.isOn(.keepAwake), !keepAwake.isActive {
             focusStartedKeepAwake = keepAwake.start(for: nil)
-        } else if !overrides.keepAwake && focusStartedKeepAwake {
+        } else if !overrides.keepAwake, focusStartedKeepAwake {
             keepAwake.stop()
             focusStartedKeepAwake = false
         }
@@ -226,10 +240,10 @@ final class AppController {
     func widgetState(error: String? = nil) -> WidgetIPC.State {
         let s = settings
         var state = WidgetIPC.State()
-        state.keepAwakeAvailable = s.utilities.enabled && s.utilities.keepAwake
+        state.keepAwakeAvailable = s.isOn(.keepAwake)
         state.keepAwakeOn = keepAwake.isActive
         state.keepAwakeUntil = keepAwake.until
-        state.micAvailable = s.audio.enabled && s.audio.micMute
+        state.micAvailable = s.isOn(.micMute)
         state.micMuted = audio.currentInputMuted
         let devices = CoreAudioHAL.devices()
         if let output = CoreAudioHAL.defaultDevice(input: false), let device = devices.first(where: { $0.id == output }) {
@@ -239,9 +253,9 @@ final class AppController {
         if let input = CoreAudioHAL.defaultDevice(input: true) {
             state.inputName = devices.first { $0.id == input }?.name
         }
-        state.cleaningAvailable = s.utilities.enabled && s.utilities.cleaning
+        state.cleaningAvailable = s.isOn(.cleaning)
         state.hyperAvailable = true
-        state.hyperOn = s.hyperActive
+        state.hyperOn = s.isOn(.hyper)
         state.error = error
         return state
     }
@@ -249,29 +263,29 @@ final class AppController {
     /// Commands from widgets and controls. The module switches still apply.
     func performWidget(_ command: WidgetIPC.Command, minutes: Int?) -> String? {
         let s = settings
+        func off(_ tool: Tool) -> String { "Switch on \(tool.title) in Toolchest first." }
         switch command {
         case .state:
             return nil
         case .keepAwakeOn:
-            guard s.utilities.enabled && s.utilities.keepAwake else { return "Turn on Keep Awake in Toolchest." }
-            return keepAwake.start(for: minutes.map { Double($0) * 60 }) ? nil : "macOS refused to keep the Mac awake."
+            guard s.isOn(.keepAwake) else { return off(.keepAwake) }
+            return keepAwake.start(for: minutes.map { Double($0) * 60 }) ? nil : "macOS did not let Toolchest keep the Mac awake."
         case .keepAwakeOff:
             keepAwake.stop()
         case .micMute, .micUnmute:
-            guard s.audio.enabled && s.audio.micMute else { return "Turn on Mic mute in Toolchest." }
-            audio.setMicMuted(command == .micMute)
+            guard s.isOn(.micMute) else { return off(.micMute) }
+            return audio.setMicMuted(command == .micMute) ? nil : "This microphone cannot be muted."
         case .nextOutput:
-            guard s.audio.enabled && s.audio.deviceSwitch else { return "Turn on device switching in Toolchest." }
+            guard s.isOn(.deviceSwitch) else { return off(.deviceSwitch) }
             audio.cycle(input: false)
         case .cleaning:
-            guard s.utilities.enabled && s.utilities.cleaning else { return "Turn on Cleaning Mode in Toolchest." }
-            // Let the control's tap finish before the input gate closes.
+            guard s.isOn(.cleaning) else { return off(.cleaning) }
+            // Let the control's click finish before the input gate closes.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.cleaning.start() }
         case .hyperOn:
-            prefs.settings.keyboard.enabled = true
-            prefs.settings.keyboard.hyper = true
+            prefs.settings.set(.hyper, true)
         case .hyperOff:
-            prefs.settings.keyboard.hyper = false
+            prefs.settings.set(.hyper, false)
         }
         return nil
     }
@@ -283,31 +297,21 @@ final class AppController {
         return (try? JSONEncoder().encode(widgetState(error: error))) ?? IPCServer.rejection
     }
 
+    // MARK: Hotkeys
+
+    func applyHotkeys() {
+        // A field in Settings is listening. The hotkeys come back when it is done.
+        guard HotkeyListener.shared.name == nil else { return }
+        HotkeyCenter.shared.apply(settings.general.paused ? [] : hotkeyBindings(settings))
+        let refused = Set(HotkeyCenter.shared.failed)
+        if refused != refusedHotkeys { refusedHotkeys = refused }
+    }
+
     private func hotkeyBindings(_ s: Settings) -> [(name: String, combo: KeyCombo, action: @MainActor () -> Void)] {
         var list: [(name: String, combo: KeyCombo, action: @MainActor () -> Void)] = []
-        func add(_ action: HotkeyAction, _ enabled: Bool, _ run: @escaping @MainActor () -> Void) {
-            guard enabled, let combo = s.hotkeys[action.rawValue] else { return }
-            list.append((action.title, combo, run))
-        }
-        add(.isolate, s.windows.enabled && s.windows.isolate) { [weak self] in self?.windows.isolate() }
-        add(.captureText, s.screen.enabled && s.screen.captureText) { [weak self] in self?.screen.captureText() }
-        add(.translate, s.screen.enabled && s.screen.translate) { [weak self] in self?.screen.captureAndTranslate() }
-        add(.summarize, s.screen.enabled && s.screen.summarize) { [weak self] in self?.screen.captureAndSummarize() }
-        add(.scanCode, s.screen.enabled && s.screen.scanCode) { [weak self] in self?.screen.scanRegion() }
-        add(.pickColor, s.screen.enabled && s.screen.colorPicker) { [weak self] in self?.screen.pickColor() }
-        add(.micMute, s.audio.enabled && s.audio.micMute) { [weak self] in self?.audio.toggleMicMute() }
-        add(.cycleOutput, s.audio.enabled && s.audio.deviceSwitch) { [weak self] in self?.audio.cycle(input: false) }
-        add(.cycleInput, s.audio.enabled && s.audio.deviceSwitch) { [weak self] in self?.audio.cycle(input: true) }
-        add(.keepAwake, s.utilities.enabled && s.utilities.keepAwake) { [weak self] in self?.toggleKeepAwake() }
-        add(.cleaning, s.utilities.enabled && s.utilities.cleaning) { [weak self] in self?.cleaning.start() }
-        add(.darkMode, s.utilities.enabled && s.utilities.toggles) { SystemToggles.toggleDarkMode() }
-        add(.clearNotifications, s.utilities.enabled && s.utilities.notifications) { NotificationsAX.clearAll() }
-        add(.openNotification, s.utilities.enabled && s.utilities.notifications) { NotificationsAX.openTop() }
-        add(.mailLink, s.links.enabled && s.links.mailLink) { Links.copyMailLink() }
-        add(.noteLink, s.links.enabled && s.links.noteLink) { Links.copyNoteLink() }
-        add(.dropdownFinder, s.keyboard.enabled && s.keyboard.dropdownFinder) { [weak self] in self?.keyboard.dropdown("com.apple.finder") }
-        add(.dropdownTerminal, s.keyboard.enabled && s.keyboard.dropdownTerminal) { [weak self] in
-            self?.keyboard.dropdown(KeyboardModule.terminalBundleID)
+        for action in HotkeyAction.allCases where s.isOn(action.tool) {
+            guard let combo = s.hotkeys[action.rawValue] else { continue }
+            list.append((action.title, combo, { [weak self] in self?.run(action) }))
         }
         if s.keyboard.enabled {
             for app in s.keyboard.appHotkeys {
@@ -319,10 +323,34 @@ final class AppController {
         return list
     }
 
+    /// Does what a hotkey or a menu item stands for.
+    func run(_ action: HotkeyAction) {
+        switch action {
+        case .isolate: windows.isolate()
+        case .captureText: screen.captureText()
+        case .translate: screen.captureAndTranslate()
+        case .summarize: screen.captureAndSummarize()
+        case .scanCode: screen.scanRegion()
+        case .pickColor: screen.pickColor()
+        case .micMute: audio.toggleMicMute()
+        case .cycleOutput: audio.cycle(input: false)
+        case .cycleInput: audio.cycle(input: true)
+        case .keepAwake: toggleKeepAwake()
+        case .cleaning: cleaning.start()
+        case .darkMode: SystemToggles.toggleDarkMode()
+        case .clearNotifications: NotificationsAX.clearAll()
+        case .openNotification: NotificationsAX.openTop()
+        case .mailLink: Links.copyMailLink()
+        case .noteLink: Links.copyNoteLink()
+        case .dropdownFinder: keyboard.dropdown(Automation.finder)
+        case .dropdownTerminal: keyboard.dropdown(KeyboardModule.terminalBundleID)
+        }
+    }
+
     /// Every hotkey Toolchest has assigned, for conflict checks in the recorder.
     func assignedHotkeys(excluding name: String) -> [(KeyCombo, String)] {
         var list: [(KeyCombo, String)] = []
-        for action in HotkeyAction.allCases where action.title != name {
+        for action in HotkeyAction.allCases where action.title != name && settings.isOn(action.tool) {
             if let combo = settings.hotkeys[action.rawValue] { list.append((combo, action.title)) }
         }
         for app in settings.keyboard.appHotkeys where "Open \(app.name)" != name {
@@ -334,11 +362,15 @@ final class AppController {
     func toggleKeepAwake() {
         if keepAwake.isActive {
             keepAwake.stop()
-            HUD.shared.show("cup.and.saucer", "Keep Awake off")
+            HUD.shared.show("cup.and.saucer", "Keep Awake is off", detail: "The Mac sleeps as usual.")
         } else {
-            keepAwake.start(for: nil)
-            HUD.shared.show("cup.and.heat.waves.fill", "Keep Awake on", detail: "Until turned off")
+            startKeepAwake(for: nil)
         }
+    }
+
+    func startKeepAwake(for seconds: TimeInterval?) {
+        guard keepAwake.start(for: seconds) else { return HUD.shared.error("The Mac could not be kept awake", "macOS did not allow it.") }
+        HUD.shared.show("cup.and.heat.waves.fill", "Keep Awake is on", detail: keepAwake.until.map { "Until \($0.formatted(date: .omitted, time: .shortened))." } ?? "Until you turn it off.")
     }
 
     // MARK: Signals from the event tap
@@ -346,6 +378,8 @@ final class AppController {
     func handle(_ signal: TapSignal) {
         switch signal {
         case .guardKey(let key, let down, let pid): windows.guardKey(key, down: down, pid: pid)
+        case .guardCancelled: windows.cancelHold()
+        case .hyperHeld: watchHyper()
         case .finderCut(let before): finder.cut(changeCountBefore: before)
         case .finderPasteMove: finder.pasteMoved()
         case .finderPasteAsFile: finder.pasteAsFile()
@@ -355,13 +389,39 @@ final class AppController {
         case .dockLeftDown(let point, let pid): windows.dockLeftDown(point, frontPID: pid)
         case .dockLeftUp(let point): windows.dockLeftUp(point)
         case .middleDown(let point): windows.middleDown(point)
-        case .middleUp: windows.middleUp()
+        case .middleUp(let point): windows.middleUp(point)
         case .greenButton(let window, let fullScreen): windows.greenButton(window, fullScreen: fullScreen)
         case .copyObserved, .clickObserved: clipboard.noteCopyCandidate()
         case .pasteObserved: clipboard.notePaste()
         case .typing: audio.noteTyping()
         case .cleaningEscDown, .cleaningEscUp, .cleaningExit: cleaning.handle(signal)
+        case .cleaningSettled: EventTap.shared.settle()
+        case .tapLost: tapLost()
         }
+    }
+
+    /// While the Hyper key is down, looks twice a second whether it still is. Its release never arrives
+    /// when a password field takes the keyboard in between.
+    private func watchHyper() {
+        hyperCheck?.invalidate()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { if !EventTap.shared.hyperStillHeld() { self?.hyperCheck?.invalidate() } }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        hyperCheck = timer
+    }
+
+    /// macOS took the tap away. Everything it did goes back to normal now, and it gets one more chance once
+    /// whatever slowed it down has passed.
+    private func tapLost() {
+        cleaning.handle(.tapLost)
+        windows.cancelHold()
+        EventTap.shared.update(TapConfig())
+        HyperMapping.revert()
+        hyperCheck?.invalidate()
+        AccessCenter.shared.refresh()
+        log.notice("event tap taken down, trying again in 20 s")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.apply() }
     }
 }
 

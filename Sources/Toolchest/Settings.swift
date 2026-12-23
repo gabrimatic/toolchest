@@ -3,7 +3,8 @@ import Foundation
 /// Every user choice, stored as one JSON document in UserDefaults.
 ///
 /// Loading merges the stored JSON over the encoded defaults, so a setting added in a later version
-/// simply takes its default instead of discarding everything else.
+/// simply takes its default instead of discarding everything else. A part that cannot be read, for
+/// example a choice only a newer version knows, falls back on its own and leaves the rest alone.
 struct Settings: Codable, Equatable, Sendable {
     var general = GeneralSettings()
     var finder = FinderSettings()
@@ -39,22 +40,49 @@ struct Settings: Codable, Equatable, Sendable {
         }
     }
 
-    // MARK: Effective state (module switch AND feature switch)
+    // MARK: One tool at a time
 
-    var finderTapActive: Bool { finder.enabled && (finder.cutPaste || finder.returnOpens || finder.reopenClosed || finder.newTextFile || finder.pasteAsFile) }
-    var quitGuardActive: Bool { windows.enabled && windows.quitGuard }
-    var dockClickActive: Bool { windows.enabled && windows.dockClick }
-    var dockMiddleActive: Bool { windows.enabled && windows.dockMiddleQuit }
-    var greenFillActive: Bool { windows.enabled && windows.greenFill }
-    var hyperActive: Bool { keyboard.enabled && keyboard.hyper }
-    var clipboardClearActive: Bool { utilities.enabled && utilities.clipboardClear }
-    var autoMuteActive: Bool { audio.enabled && audio.micMute && audio.autoMuteTyping }
+    /// A tool runs only while it and its module are on.
+    func isOn(_ tool: Tool) -> Bool { isEnabled(tool.module) && self[keyPath: tool.path] }
 
-    /// Whether anything needs the shared event tap (cleaning mode starts its own use of it on demand).
-    var needsEventTap: Bool {
-        finderTapActive || quitGuardActive || dockClickActive || dockMiddleActive || greenFillActive
-            || hyperActive || clipboardClearActive || autoMuteActive
+    func toolsOn(in module: Module) -> [Tool] { module.tools.filter(isOn) }
+
+    /// Switches one tool. In a module that was off this brings that tool alone, never the others, and a
+    /// module whose last tool goes off is off too.
+    mutating func set(_ tool: Tool, _ on: Bool) {
+        if on, !isEnabled(tool.module) { wakeEmpty(tool.module) }
+        self[keyPath: tool.path] = on
+        if !on, toolsOn(in: tool.module).isEmpty, !(tool.module == .keyboard && !keyboard.appHotkeys.isEmpty) { setEnabled(tool.module, false) }
     }
+
+    /// Turns a module on with every tool in it off, for a first tool or app hotkey to be added to.
+    mutating func wakeEmpty(_ module: Module) {
+        for tool in module.tools { self[keyPath: tool.path] = false }
+        setEnabled(module, true)
+    }
+
+    /// The module's own switch: the tools it had when it was last on, or the usual ones when it had none.
+    mutating func setModule(_ module: Module, _ on: Bool) {
+        setEnabled(module, on)
+        guard on, module.tools.allSatisfy({ !self[keyPath: $0.path] }), !(module == .keyboard && !keyboard.appHotkeys.isEmpty) else { return }
+        let usual = Settings()
+        for tool in module.tools { self[keyPath: tool.path] = usual[keyPath: tool.path] }
+    }
+
+    /// The first app hotkey brings the keyboard module on, with its other tools off.
+    mutating func addAppHotkey(_ bundleID: String, _ name: String) {
+        if !keyboard.enabled { wakeEmpty(.keyboard) }
+        if !keyboard.appHotkeys.contains(where: { $0.bundleID == bundleID }) { keyboard.appHotkeys.append(AppHotkey(bundleID: bundleID, name: name, combo: nil)) }
+    }
+
+    mutating func removeAppHotkey(_ bundleID: String) {
+        keyboard.appHotkeys.removeAll { $0.bundleID == bundleID }
+        if keyboard.appHotkeys.isEmpty, toolsOn(in: .keyboard).isEmpty { keyboard.enabled = false }
+    }
+
+    var hyperActive: Bool { isOn(.hyper) && !general.paused }
+    var clipboardClearActive: Bool { isOn(.clipboardClear) && !general.paused }
+    var autoMuteActive: Bool { isOn(.micMute) && audio.autoMuteTyping && !general.paused }
 
     // MARK: Persistence
 
@@ -65,10 +93,27 @@ struct Settings: Codable, Equatable, Sendable {
               let stored = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let defaultsData = try? JSONEncoder().encode(Settings()),
               let defaults = try? JSONSerialization.jsonObject(with: defaultsData) as? [String: Any] else { return Settings() }
-        let merged = merge(defaults, over: stored)
-        guard let mergedData = try? JSONSerialization.data(withJSONObject: merged),
-              let settings = try? JSONDecoder().decode(Settings.self, from: mergedData) else { return Settings() }
-        return settings
+        func read(_ object: [String: Any]) -> Settings? {
+            (try? JSONSerialization.data(withJSONObject: object)).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
+        }
+        if let settings = read(merge(defaults, over: stored)) { return settings }
+        // Some part does not fit. Take in what does, part by part, and value by value inside a part.
+        var good = defaults
+        for (key, value) in stored {
+            let whole = merge(good, over: [key: value])
+            if read(whole) != nil { good = whole; continue }
+            // A hotkey the user cleared must not come back with the usual ones.
+            if key == "hotkeys" { good[key] = [String: Any]() }
+            for (name, inner) in value as? [String: Any] ?? [:] {
+                var part = good[key] as? [String: Any] ?? [:]
+                guard part[name] != nil || key == "hotkeys" else { continue }
+                part[name] = inner
+                var attempt = good
+                attempt[key] = part
+                if read(attempt) != nil { good = attempt }
+            }
+        }
+        return read(good) ?? Settings()
     }
 
     /// Stored values win; nested objects merge key by key; values of the wrong JSON kind are ignored.
@@ -96,7 +141,9 @@ struct Settings: Codable, Equatable, Sendable {
 
     private static func sameKind(_ a: Any, _ b: Any) -> Bool {
         switch (a, b) {
-        case (is NSNumber, is NSNumber), (is String, is String), (is [Any], is [Any]): true
+        // A switch and a number are both NSNumber, and one in the place of the other cannot be read.
+        case (let x as NSNumber, let y as NSNumber): (CFGetTypeID(x) == CFBooleanGetTypeID()) == (CFGetTypeID(y) == CFBooleanGetTypeID())
+        case (is String, is String), (is [Any], is [Any]): true
         default: false
         }
     }
@@ -134,15 +181,17 @@ enum Module: String, CaseIterable, Identifiable, Sendable {
 
     var summary: String {
         switch self {
-        case .finder: "Cut and paste files, Return to open, reopen closed windows, new files and right-click extras."
-        case .windows: "Quit guard, isolate a window, smarter Dock clicks and a green button that fills the screen."
-        case .keyboard: "Caps Lock as a Hyper key, app hotkeys, drop-down windows and a shortcut inspector."
-        case .screen: "Copy text from anywhere, translate it, scan codes and pick colors."
-        case .audio: "Keep Music shut, mute the mic, switch devices and cap the volume after wake."
-        case .utilities: "Keep awake, cleaning mode, quick toggles, clipboard clearing and notifications."
-        case .links: "Copy a link to the selected Mail message or note."
+        case .finder: "Cut and paste files, open with Return, reopen closed windows and more on the right-click menu."
+        case .windows: "A guard on ⌘Q, one window on its own, Dock clicks and a green button that fills the screen."
+        case .keyboard: "Caps Lock as a Hyper key, a key for each app and windows that drop down from the top."
+        case .screen: "Copy text from anything you see, translate it, scan codes and pick colors."
+        case .audio: "Mute the mic from anywhere, switch devices, calm the volume and keep Music shut."
+        case .utilities: "Keep the Mac awake, clean the keyboard, and tidy the clipboard and notifications."
+        case .links: "Copy a link to the message or note you have selected."
         }
     }
+
+    var tools: [Tool] { Tool.allCases.filter { $0.module == self } }
 }
 
 struct FinderSettings: Codable, Equatable, Sendable {
@@ -217,7 +266,7 @@ struct ScreenSettings: Codable, Equatable, Sendable {
     var scanCode = false
     var colorPicker = true
     var colorFormat = ColorFormat.hex
-    /// Plain rules (TextReflow) tidy captured text (join broken lines, fix hyphenation) before copying. No model.
+    /// Joins the lines of a paragraph and mends line-end hyphens before copying.
     var cleanUpText = false
     /// Capture and Summarize, with Apple Intelligence on this Mac.
     var summarize = false
@@ -226,6 +275,9 @@ struct ScreenSettings: Codable, Equatable, Sendable {
 struct GeneralSettings: Codable, Equatable, Sendable {
     /// Light Force Touch taps when a guarded key commits, a shortcut is recorded and similar moments.
     var haptics = true
+    /// Keys, clicks and hotkeys are the Mac's own again until this goes off.
+    var paused = false
+    var menuBarIcon = true
 }
 
 struct AudioSettings: Codable, Equatable, Sendable {

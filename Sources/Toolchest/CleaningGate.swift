@@ -6,7 +6,8 @@ import Foundation
 /// - Holding Esc for `escHold` seconds exits.
 /// - Any event at or after `deadline` exits and is passed through, so a stalled main thread can
 ///   never keep input blocked past the deadline.
-/// - After exit, every event passes.
+/// - After exit, every event passes, except what is left of the Esc that was held to leave: an app would
+///   take it for its own.
 struct CleaningGate: Sendable {
     enum Input: Sendable { case escDown, escUp, other }
     enum Verdict: Sendable, Equatable { case swallow, pass, exit }
@@ -23,7 +24,11 @@ struct CleaningGate: Sendable {
     }
 
     mutating func process(_ input: Input, now: TimeInterval) -> Verdict {
-        if finished { return .pass }
+        if finished {
+            guard escDownAt != nil, input != .other else { return .pass }
+            if input == .escUp { escDownAt = nil }
+            return .swallow
+        }
         if now >= deadline { finished = true; return .exit }
         switch input {
         case .escDown:
@@ -53,6 +58,4 @@ struct CleaningGate: Sendable {
         guard let since = escDownAt, !finished else { return 0 }
         return min(max((now - since) / Self.escHold, 0), 1)
     }
-
-    mutating func finish() { finished = true }
 }

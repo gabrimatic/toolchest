@@ -26,6 +26,8 @@ struct TapConfig: Sendable, Equatable {
 /// Things the tap saw that the main actor acts on.
 enum TapSignal: Sendable {
     case guardKey(HoldGuard.Key, down: Bool, pid: pid_t)
+    case guardCancelled
+    case hyperHeld
     case finderCut(changeCountBefore: Int)
     case finderPasteMove
     case finderPasteAsFile
@@ -35,7 +37,7 @@ enum TapSignal: Sendable {
     case dockLeftDown(CGPoint, frontPID: pid_t)
     case dockLeftUp(CGPoint)
     case middleDown(CGPoint)
-    case middleUp
+    case middleUp(CGPoint)
     case greenButton(AXElement, fullScreen: Bool)
     case copyObserved
     case pasteObserved
@@ -44,13 +46,23 @@ enum TapSignal: Sendable {
     case cleaningEscDown
     case cleaningEscUp
     case cleaningExit
+    /// The Esc that ended Cleaning Mode is up again.
+    case cleaningSettled
+    /// macOS keeps switching the tap off, or took the permission away.
+    case tapLost
 }
 
 /// One shared CGEventTap on its own thread, created only while some feature needs it and torn
 /// down when none does. It never logs or stores key contents: it only matches a handful of
 /// combinations and passes everything else through untouched.
 ///
-/// An active (modifying) tap needs the Accessibility permission.
+/// An active (modifying) tap needs full Accessibility access. It stands between the user and the Mac, so
+/// every way it can go wrong ends by itself:
+/// - macOS switches it off (it was slow, or the user hit a system key): whatever was held is let go, then
+///   it comes back on. When that keeps happening, or the permission is gone, it is taken down instead.
+/// - A release is never seen (sleep, a password field, another user's session): a fresh press of a key
+///   forgets the old one, and a held Hyper key is checked against the keyboard itself while it is held.
+/// - The app crashes or is killed: macOS drops the tap with the process.
 final class EventTap: @unchecked Sendable {
     static let shared = EventTap()
     /// Marks events Toolchest posts itself, so the tap lets them through.
@@ -61,13 +73,29 @@ final class EventTap: @unchecked Sendable {
         var frontBundleID: String?
         var frontPID: pid_t = 0
         var cutChangeCount: Int?
+        var layout = KeyLayout()
+        /// Keys whose press was rewritten: their repeats and their release get the same rewrite.
         var remapped: [Int64: (code: Int64, addFlags: UInt64)] = [:]
+        /// Keys whose press was kept back: nothing more of them reaches an app until they are let go.
+        var taken: Set<Int64> = []
         var guarding: Int64?
         var swallowLeftUp = false
         var hyper = HyperState()
         var cleaning: CleaningGate?
+        /// Cleaning Mode is over and the Esc that ended it is still down.
+        var settling = false
         var lastTypingSignal: TimeInterval = 0
+        var stalls: [TimeInterval] = []
         var port: PortBox?
+
+        /// Lets go of everything held. Returns whether the Hyper modifiers have to be released.
+        mutating func letGo() -> Bool {
+            remapped.removeAll()
+            taken.removeAll()
+            guarding = nil
+            swallowLeftUp = false
+            return hyper.reset()
+        }
     }
 
     /// The tap's port, shared with the tap thread (a CFMachPort is safe to use from any thread).
@@ -93,8 +121,11 @@ final class EventTap: @unchecked Sendable {
     /// Returns false when a needed tap could not be created (no Accessibility permission).
     @MainActor @discardableResult
     func update(_ config: TapConfig) -> Bool {
-        state.withLock { $0.config = config }
-        let cleaning = state.withLock { $0.cleaning != nil }
+        // While the Esc that ended Cleaning Mode is still down the tap stays as it is.
+        let cleaning = state.withLock { s -> Bool in
+            s.config = config
+            return s.cleaning != nil || s.settling
+        }
         let mask = Self.mask(for: config, cleaning: cleaning)
         if mask == 0 { stop(); return true }
         if tap != nil && mask == installedMask { return true }
@@ -109,6 +140,9 @@ final class EventTap: @unchecked Sendable {
             $0.frontPID = pid
         }
     }
+
+    @MainActor
+    func setLayout(_ layout: KeyLayout) { state.withLock { $0.layout = layout } }
 
     @MainActor
     func setCutChangeCount(_ count: Int?) { state.withLock { $0.cutChangeCount = count } }
@@ -126,17 +160,45 @@ final class EventTap: @unchecked Sendable {
         return false
     }
 
-    /// Stops swallowing. Safe to call more than once.
+    /// Stops swallowing. Safe to call more than once. The Esc that was held to leave is still down at that
+    /// moment, and an app would take it for its own, so it is kept back until it is up again.
     @MainActor
     func endCleaning() {
-        let wasCleaning = state.withLock { s -> Bool in
-            defer { s.cleaning = nil }
-            return s.cleaning != nil
+        let settling = state.withLock { s -> Bool? in
+            guard let gate = s.cleaning else { return nil }
+            s.cleaning = nil
+            guard gate.escDownAt != nil else { return false }
+            s.taken.insert(Int64(kVK_Escape))
+            s.settling = true
+            return true
         }
-        guard wasCleaning else { return }
+        guard let settling else { return }
+        guard settling else { return restart() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { MainActor.assumeIsolated { self.settle() } }
+    }
+
+    @MainActor
+    func settle() {
+        guard state.withLock({ s in defer { s.settling = false }; return s.settling }) else { return }
+        restart()
+    }
+
+    /// Takes the tap down and puts back what the settings ask for.
+    @MainActor
+    private func restart() {
         let config = state.withLock { $0.config }
         stop()
         if !config.isEmpty { _ = start(mask: Self.mask(for: config, cleaning: false)) }
+    }
+
+    /// After sleep, or another user's turn at the Mac: nothing is held any more, and macOS may have
+    /// switched the tap off without a word.
+    @MainActor
+    func freshen() {
+        guard let port = tap else { return }
+        releaseHeld()
+        state.withLock { $0.stalls.removeAll() }
+        if !CGEvent.tapIsEnabled(tap: port) { CGEvent.tapEnable(tap: port, enable: true) }
     }
 
     /// For timers: whether the cleaning gate wants to exit now (Esc held or time up).
@@ -215,7 +277,7 @@ final class EventTap: @unchecked Sendable {
     @MainActor
     private func stop() {
         guard let port = tap else { return }
-        releaseHyperIfHeld()
+        releaseHeld()
         CGEvent.tapEnable(tap: port, enable: false)
         CFMachPortInvalidate(port)
         if let runLoop { CFRunLoopStop(runLoop) }
@@ -224,9 +286,7 @@ final class EventTap: @unchecked Sendable {
         installedMask = 0
         state.withLock {
             $0.port = nil
-            $0.remapped.removeAll()
-            $0.guarding = nil
-            $0.swallowLeftUp = false
+            $0.settling = false
         }
     }
 
@@ -235,8 +295,7 @@ final class EventTap: @unchecked Sendable {
     fileprivate func handle(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(event)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            // macOS turns a slow tap off; turn it back on (the cleaning deadline still applies).
-            if let box = state.withLock({ $0.port }) { CGEvent.tapEnable(tap: box.port, enable: true) }
+            recover()
             return pass
         }
         if event.getIntegerValueField(.eventSourceUserData) == Self.syntheticTag { return pass }
@@ -254,6 +313,27 @@ final class EventTap: @unchecked Sendable {
         default:
             return pass
         }
+    }
+
+    /// macOS switched the tap off. Keys let go in the meantime were never seen, so nothing counts as held.
+    /// The tap goes back on, unless this keeps happening or the permission is gone: a tap that fights
+    /// macOS makes every key late.
+    private func recover() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (hyperHeld, guarding, stalls, box) = state.withLock { s -> (Bool, Bool, Int, PortBox?) in
+            let guarding = s.guarding != nil
+            let held = s.letGo()
+            s.stalls = s.stalls.filter { now - $0 < 20 } + [now]
+            return (held, guarding, s.stalls.count, s.port)
+        }
+        if hyperHeld { Synth.postHyperModifiers(down: false) }
+        if guarding { send(.guardCancelled) }
+        guard stalls <= 5, AXIsProcessTrusted(), let box else {
+            log.error("event tap given up after \(stalls) stops")
+            send(.tapLost)
+            return
+        }
+        CGEvent.tapEnable(tap: box.port, enable: true)
     }
 
     /// nil when cleaning mode is off; true to pass the event, false to swallow it.
@@ -292,109 +372,98 @@ final class EventTap: @unchecked Sendable {
         let pass = Unmanaged.passUnretained(event)
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         let mods = KeyRules.Mods(event.flags)
-        let snapshot = state.withLock { ($0.config, $0.frontBundleID, $0.frontPID) }
-        let (config, frontBundleID, frontPID) = snapshot
+        let (config, frontBundleID, frontPID, layout) = state.withLock { ($0.config, $0.frontBundleID, $0.frontPID, $0.layout) }
+        /// The letter it types, by its US key code.
+        let letter = Int(layout.usCode(keyCode))
 
         if type == .flagsChanged {
-            // Command released while a guarded ⌘Q/⌘W is held counts as letting go.
-            let commandDown = event.flags.contains(.maskCommand)
-            let released = state.withLock { s -> Bool in
-                guard s.guarding != nil, !commandDown else { return false }
-                s.guarding = nil
-                return true
-            }
+            // Command released while a guarded ⌘Q/⌘W is held counts as letting go. The key itself stays
+            // kept back until it is up, or its repeats would type into the app.
+            let released = !event.flags.contains(.maskCommand) && state.withLock { s in defer { s.guarding = nil }; return s.guarding != nil }
             if released { send(.guardKey(.quit, down: false, pid: frontPID)) }
             return pass
         }
 
         let isDown = type == .keyDown
         let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        // A fresh press: whatever this key did before is over, even if its release was never seen.
+        if isDown, !isRepeat { state.withLock { $0.remapped[keyCode] = nil; $0.taken.remove(keyCode) } }
 
         // Hyper key first: it changes what every other key means.
-        if config.hyper {
-            let output = state.withLock { s -> HyperState.Output in
-                isDown ? s.hyper.keyDown(keyCode: Int(keyCode), now: now)
-                    : s.hyper.keyUp(keyCode: Int(keyCode), now: now, escapeOnTap: config.hyperEscapeOnTap)
-            }
-            switch output {
-            case .pressModifiers:
-                Synth.postHyperModifiers(down: true)
-                return nil
-            case .swallow:
-                return nil
-            case .releaseModifiers(let sendEscape):
-                Synth.postHyperModifiers(down: false)
-                if sendEscape { Synth.postKey(Int64(kVK_Escape), flags: []) }
-                return nil
-            case .addModifiers:
-                event.flags.formUnion(Synth.hyperFlags)
-                return pass
-            case .pass:
-                break
-            }
+        if config.hyper, let verdict = hyperVerdict(event, keyCode: Int(keyCode), isDown: isDown, now: now, escapeOnTap: config.hyperEscapeOnTap) {
+            return verdict ? pass : nil
         }
 
-        // Key-ups of keys we rewrote on the way down get the same rewrite.
+        // The guard's own key, held or let go.
+        if !isDown || isRepeat {
+            let (taken, guarded, settled) = state.withLock { s -> (Bool, Bool, Bool) in
+                let taken = s.taken.contains(keyCode)
+                guard !isDown else { return (taken, false, false) }
+                let guarded = s.guarding == keyCode
+                if guarded { s.guarding = nil }
+                s.taken.remove(keyCode)
+                return (taken, guarded, taken && s.settling)
+            }
+            if guarded { send(.guardKey(.quit, down: false, pid: frontPID)) }
+            if settled { send(.cleaningSettled) }
+            if taken { return nil }
+        }
+
+        // A key rewritten on the way down gets the same rewrite while it repeats and when it is let go.
         if let rule = state.withLock({ s -> (code: Int64, addFlags: UInt64)? in
-            guard let rule = s.remapped[keyCode] else { return nil }
-            if !isDown { s.remapped[keyCode] = nil }
-            return rule
+            defer { if !isDown { s.remapped[keyCode] = nil } }
+            return s.remapped[keyCode]
         }) {
             event.setIntegerValueField(.keyboardEventKeycode, value: rule.code)
             event.flags = CGEventFlags(rawValue: event.flags.rawValue | rule.addFlags)
             return pass
         }
 
+        guard isDown, !isRepeat else { return pass }
+
         // The quit guard.
         if config.quitGuard {
-            let guarding = state.withLock { $0.guarding }
-            if let guarding, guarding == keyCode {
-                if !isDown {
-                    state.withLock { $0.guarding = nil }
-                    send(.guardKey(.quit, down: false, pid: frontPID))
-                }
+            let key = KeyRules.quitKey(keyCode: letter, mods: mods, frontBundleID: frontBundleID,
+                                       ownBundleID: ownBundleID, closeGuardApps: config.closeGuardApps)
+            if key != .none {
+                state.withLock { $0.guarding = keyCode; $0.taken.insert(keyCode) }
+                send(.guardKey(key == .quit ? .quit : .close, down: true, pid: frontPID))
                 return nil
-            }
-            if isDown && !isRepeat {
-                let key = KeyRules.quitKey(keyCode: Int(keyCode), mods: mods, frontBundleID: frontBundleID,
-                                           ownBundleID: ownBundleID, closeGuardApps: config.closeGuardApps)
-                if key != .none {
-                    state.withLock { $0.guarding = keyCode }
-                    send(.guardKey(key == .quit ? .quit : .close, down: true, pid: frontPID))
-                    return nil
-                }
             }
         }
 
-        if isDown {
-            if config.watchClipboard && mods == .command {
-                if keyCode == Int64(kVK_ANSI_C) || keyCode == Int64(kVK_ANSI_X) { send(.copyObserved) }
-                if keyCode == Int64(kVK_ANSI_V) { send(.pasteObserved) }
+        if config.watchClipboard && mods == .command {
+            if letter == kVK_ANSI_C || letter == kVK_ANSI_X { send(.copyObserved) }
+            if letter == kVK_ANSI_V { send(.pasteObserved) }
+        }
+        if config.watchTyping && mods.isDisjoint(with: [.command, .control]) {
+            let due = state.withLock { s -> Bool in
+                guard now - s.lastTypingSignal > 0.25 else { return false }
+                s.lastTypingSignal = now
+                return true
             }
-            if config.watchTyping && mods.isDisjoint(with: [.command, .control]) {
-                let due = state.withLock { s -> Bool in
-                    guard now - s.lastTypingSignal > 0.25 else { return false }
-                    s.lastTypingSignal = now
-                    return true
-                }
-                if due { send(.typing) }
-            }
+            if due { send(.typing) }
         }
 
         // Finder remaps.
-        guard isDown, !isRepeat, frontBundleID == "com.apple.finder",
-              config.finder != KeyRules.FinderOptions() else { return pass }
-        let cutArmed = state.withLock { $0.cutChangeCount } == Pasteboard.changeCount
+        guard frontBundleID == "com.apple.finder", config.finder != KeyRules.FinderOptions() else { return pass }
         let rule = KeyRules.finderRule(
-            keyCode: Int(keyCode), mods: mods, options: config.finder, cutArmed: cutArmed,
+            keyCode: letter, mods: mods, options: config.finder,
+            cutArmed: { self.state.withLock { $0.cutChangeCount } == Pasteboard.changeCount },
             focusInFileList: { Self.finderFocusInFileList(pid: frontPID) },
             pasteboard: { Pasteboard.kind() })
+        /// Keeps the key back, repeats and all, and lets the main thread do the work.
+        func take(_ signal: TapSignal) -> Unmanaged<CGEvent>? {
+            state.withLock { _ = $0.taken.insert(keyCode) }
+            send(signal)
+            return nil
+        }
         switch rule {
         case .none:
             return pass
         case .cutAsCopy:
             let before = Pasteboard.changeCount
-            remap(event, from: keyCode, to: Int64(kVK_ANSI_C), addFlags: 0)
+            remap(event, from: keyCode, to: layout.key(kVK_ANSI_C), addFlags: 0)
             send(.finderCut(changeCountBefore: before))
             return pass
         case .pasteMove:
@@ -402,32 +471,91 @@ final class EventTap: @unchecked Sendable {
             state.withLock { $0.cutChangeCount = nil }
             send(.finderPasteMove)
             return pass
-        case .pasteAsFile:
-            send(.finderPasteAsFile)
-            return nil
+        case .pasteAsFile: return take(.finderPasteAsFile)
         case .returnOpens:
             remap(event, from: keyCode, to: Int64(kVK_DownArrow), addFlags: CGEventFlags.maskCommand.rawValue)
             return pass
         case .f2Renames:
             remap(event, from: keyCode, to: Int64(kVK_Return), addFlags: 0)
             return pass
-        case .reopenClosed:
-            send(.finderReopen)
-            return nil
-        case .newTextFile:
-            send(.finderNewFile)
-            return nil
-        case .noteClose:
-            // Held back until Toolchest has read the window's folder; Toolchest re-posts ⌘W right after.
-            send(.finderClose)
+        case .reopenClosed: return take(.finderReopen)
+        case .newTextFile: return take(.finderNewFile)
+        // Held back until Toolchest has the window's folder; Toolchest posts ⌘W itself right after.
+        case .noteClose: return take(.finderClose)
+        }
+    }
+
+    private static var hyperKeyIsDown: Bool { CGEventSource.keyState(.hidSystemState, key: CGKeyCode(HyperState.f18KeyCode)) }
+
+    /// The release of the Hyper key is lost when a password field takes the keyboard while it is held, and
+    /// then ⌃⌥⇧⌘ would stay down for everything typed after it. The keyboard itself knows better, as long as
+    /// it saw the press too; without that, ten seconds with no other key count as let go. Returns whether
+    /// the modifiers were released.
+    @discardableResult
+    private func releaseHyperIfLost(now: TimeInterval) -> Bool {
+        let (held, confirmed) = state.withLock { ($0.hyper.heldFor(now: now), $0.hyper.confirmed) }
+        // A quick chord is let go before its last key gets here, so the first second is never in doubt.
+        guard let held, confirmed ? held > 1 && !Self.hyperKeyIsDown : held > 10 else { return false }
+        guard state.withLock({ $0.hyper.reset() }) else { return false }
+        Synth.postHyperModifiers(down: false)
+        return true
+    }
+
+    /// For the check that runs only while the Hyper key is held. Returns whether it still is.
+    @MainActor
+    func hyperStillHeld() -> Bool {
+        releaseHyperIfLost(now: ProcessInfo.processInfo.systemUptime)
+        return state.withLock { $0.hyper.isDown }
+    }
+
+    /// What the Hyper key makes of a key: true to pass the event on, false to keep it back, nil when it
+    /// has nothing to do with it.
+    private func hyperVerdict(_ event: CGEvent, keyCode: Int, isDown: Bool, now: TimeInterval, escapeOnTap: Bool) -> Bool? {
+        if keyCode != HyperState.f18KeyCode, releaseHyperIfLost(now: now) {
+            event.flags.subtract(Synth.hyperFlags)
             return nil
         }
+        let output = state.withLock { s in
+            isDown ? s.hyper.keyDown(keyCode: keyCode, now: now) : s.hyper.keyUp(keyCode: keyCode, now: now, escapeOnTap: escapeOnTap)
+        }
+        switch output {
+        case .pressModifiers:
+            Synth.postHyperModifiers(down: true)
+            if Self.hyperKeyIsDown { state.withLock { $0.hyper.confirm() } }
+            send(.hyperHeld)
+            return false
+        case .swallow:
+            return false
+        case .releaseModifiers(let sendEscape):
+            Synth.postHyperModifiers(down: false)
+            if sendEscape { Synth.postKey(Int64(kVK_Escape), flags: []) }
+            return false
+        case .addModifiers:
+            event.flags.formUnion(Synth.hyperFlags)
+            return true
+        case .pass:
+            return nil
+        }
+    }
+
+    /// Whether `point` is by a top corner of the window under it, where the window buttons are. Asks only
+    /// the window server, so an ordinary click never waits for the app it lands in.
+    private static func isByWindowButtons(_ point: CGPoint) -> Bool {
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
+        for window in windows {
+            guard let raw = window[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: raw), frame.contains(point) else { continue }
+            // Toolchest's own windows, its floating cards too, may only be asked on the main thread.
+            if window[kCGWindowOwnerPID as String] as? pid_t == getpid() { return false }
+            guard window[kCGWindowLayer as String] as? Int == 0 else { continue }
+            return point.y - frame.minY < 64 && (point.x - frame.minX < 140 || frame.maxX - point.x < 140)
+        }
+        return false
     }
 
     /// The green button under `point`, if any. A hit test from the tap thread often answers with the
     /// window itself rather than the button, so the window's own button is checked by frame too.
     private static func greenButton(at point: CGPoint) -> AXElement? {
-        guard let hit = AXElement.systemWide().hitTest(point) else { return nil }
+        guard isByWindowButtons(point), let hit = AXElement.systemWide().hitTest(point) else { return nil }
         if hit.subrole == "AXFullScreenButton" { return hit }
         guard let window = hit.window, let button = window.element("AXFullScreenButton"),
               let frame = button.frame, frame.insetBy(dx: -2, dy: -2).contains(point) else { return nil }
@@ -453,7 +581,8 @@ final class EventTap: @unchecked Sendable {
                 send(.greenButton(window, fullScreen: event.flags.contains(.maskAlternate)))
                 return nil
             }
-            if config.dockClick { send(.dockLeftDown(location, frontPID: frontPID)) }
+            // ⌘, ⌥ and ⌃ give a Dock click other meanings.
+            if config.dockClick, KeyRules.Mods(event.flags).isEmpty { send(.dockLeftDown(location, frontPID: frontPID)) }
             return pass
         case .leftMouseUp:
             let swallow = state.withLock { s -> Bool in
@@ -470,7 +599,7 @@ final class EventTap: @unchecked Sendable {
             }
             return pass
         case .otherMouseUp:
-            if config.dockMiddle && event.getIntegerValueField(.mouseEventButtonNumber) == 2 { send(.middleUp) }
+            if config.dockMiddle && event.getIntegerValueField(.mouseEventButtonNumber) == 2 { send(.middleUp(location)) }
             return pass
         default:
             return pass
@@ -483,9 +612,8 @@ final class EventTap: @unchecked Sendable {
     }
 
     @MainActor
-    private func releaseHyperIfHeld() {
-        let wasDown = state.withLock { $0.hyper.reset() }
-        if wasDown { Synth.postHyperModifiers(down: false) }
+    private func releaseHeld() {
+        if state.withLock({ $0.letGo() }) { Synth.postHyperModifiers(down: false) }
     }
 
     /// Whether Finder's keyboard focus is in its file list rather than a text field, button or sheet.
@@ -557,6 +685,8 @@ enum Synth {
 /// never at the contents.
 enum Pasteboard {
     static var changeCount: Int { NSPasteboard.general.changeCount }
+    /// How many files are on it, going by their kinds alone.
+    static var fileCount: Int { NSPasteboard.general.pasteboardItems?.filter { $0.types.contains(.fileURL) }.count ?? 0 }
 
     static func kind() -> KeyRules.PasteboardKind {
         let types = NSPasteboard.general.types ?? []

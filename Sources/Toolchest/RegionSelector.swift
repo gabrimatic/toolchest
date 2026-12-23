@@ -18,10 +18,9 @@ struct SelectorBorderLayer: View {
     let screenIndex: Int
 
     var body: some View {
-        let conditions = SystemConditions.shared
         ZStack(alignment: .topLeading) {
             if model.activeScreen == screenIndex && model.selection.width > 0 {
-                SelectionBorder(rect: model.selection, highContrast: conditions.increaseContrast)
+                SelectionBorder(rect: model.selection, highContrast: SystemConditions.shared.increaseContrast)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -34,19 +33,16 @@ struct SelectorHint: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: model.symbol)
-                .font(.system(size: 15, weight: .regular))
-                .symbolRenderingMode(.monochrome)
-            Text(model.title)
-                .font(Brand.font(13, .medium))
-            Text(model.sizeText ?? "Drag to select · Esc to cancel")
-                .font(Brand.font(12))
+            Image(systemName: model.symbol).font(.system(size: 15))
+            Text(model.title).font(Look.font(13, .medium))
+            Text(model.sizeText ?? "Drag over it, or press esc to stop")
+                .font(Look.font(12))
                 .monospacedDigit()
-                .foregroundStyle(.toolchestSecondary)
+                .foregroundStyle(Look.secondary)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .foregroundStyle(.toolchestText)
+        .foregroundStyle(Look.text)
         .flatCard(in: .capsule, lift: 8)
         .padding(12)
         .accessibilityElement(children: .combine)
@@ -63,12 +59,21 @@ final class SelectionView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+    // Cursor areas follow the active app, which this never is, so the cursor is set by hand.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
+    override func mouseEntered(with event: NSEvent) { NSCursor.crosshair.set() }
+    override func mouseMoved(with event: NSEvent) { NSCursor.crosshair.set() }
 
     override func draw(_ dirtyRect: NSRect) {
         // Darker under Increase Contrast; the border itself is drawn by SelectorBorderLayer.
         let dim = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 0.5 : 0.32
-        Brand.ink.ns.withAlphaComponent(dim).setFill()
+        Look.inkNS.withAlphaComponent(dim).setFill()
         bounds.fill()
         guard selection.width > 0, selection.height > 0 else { return }
         NSColor.clear.setFill()
@@ -83,17 +88,24 @@ final class SelectionView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let start else { return }
+        NSCursor.crosshair.set()
         let point = convert(event.locationInWindow, from: nil)
         selection = CGRect(x: min(start.x, point.x), y: min(start.y, point.y),
-                           width: abs(point.x - start.x), height: abs(point.y - start.y)).integral
+                           width: abs(point.x - start.x), height: abs(point.y - start.y)).integral.intersection(bounds)
         onDrag?(selection)
         needsDisplay = true
     }
 
+    /// A click that selects nothing changes nothing: only a drag, or Esc, ends it.
     override func mouseUp(with event: NSEvent) {
-        let result = selection.width >= 4 && selection.height >= 4 ? selection : nil
         start = nil
-        onFinish?(result)
+        guard selection.width >= 4, selection.height >= 4 else {
+            selection = .zero
+            onDrag?(.zero)
+            needsDisplay = true
+            return
+        }
+        onFinish?(selection)
     }
 
     override func rightMouseDown(with event: NSEvent) { onFinish?(nil) }
@@ -103,7 +115,8 @@ final class SelectionView: NSView {
     }
 }
 
-private final class KeyablePanel: NSPanel {
+/// A panel that takes the keyboard without bringing the app forward.
+final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
@@ -113,10 +126,13 @@ private final class KeyablePanel: NSPanel {
 final class RegionSelector {
     private var panels: [NSPanel] = []
     private var continuation: CheckedContinuation<CGRect?, Never>?
+    private var tokens: [(NotificationCenter, NSObjectProtocol)] = []
     private let model = SelectorModel()
 
+    var isSelecting: Bool { continuation != nil }
+
     func select(title: String, symbol: String) async -> CGRect? {
-        if continuation != nil { return nil }
+        if isSelecting { return nil }
         model.title = title
         model.symbol = symbol
         model.sizeText = nil
@@ -127,42 +143,46 @@ final class RegionSelector {
         }
     }
 
+    func cancel() { finish(nil) }
+
     private func present() {
-        NSApp.activate()
         let primaryHeight = Geometry.primaryHeight
         for screen in NSScreen.screens {
-            let panel = KeyablePanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                                     backing: .buffered, defer: false)
+            let panel = KeyPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.level = .screenSaver
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.hasShadow = false
+            panel.canHide = false
             panel.isReleasedWhenClosed = false
+            panel.acceptsMouseMovedEvents = true
+            panel.animationBehavior = .none
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             let view = SelectionView(frame: CGRect(origin: .zero, size: screen.frame.size))
-            view.setAccessibilityLabel("\(model.title). Drag to select a region, or press escape to cancel.")
+            view.setAccessibilityElement(true)
+            view.setAccessibilityLabel("\(model.title). Drag over a part of the screen, or press escape to stop.")
             view.setAccessibilityRole(.group)
             let screenFrame = screen.frame
             let index = panels.count
             let viewHeight = screen.frame.height
-            view.onDrag = { [weak self] rect in
-                self?.model.sizeText = "\(Int(rect.width)) × \(Int(rect.height))"
+            let hint = NSHostingView(rootView: SelectorHint(model: model))
+            view.onDrag = { [weak self, weak hint] rect in
+                self?.model.sizeText = rect.isEmpty ? nil : "\(Int(rect.width)) × \(Int(rect.height))"
                 self?.model.activeScreen = index
                 self?.model.selection = CGRect(x: rect.minX, y: viewHeight - rect.maxY, width: rect.width, height: rect.height)
+                // The hint gets out of the way of what is being read.
+                if let hint { hint.alphaValue = rect.intersects(hint.frame) ? 0 : 1 }
             }
             view.onFinish = { [weak self] rect in
-                guard let self else { return }
-                let global = rect.map {
+                self?.finish(rect.map {
                     Geometry.axRect(fromCocoa: $0.offsetBy(dx: screenFrame.minX, dy: screenFrame.minY), primaryHeight: primaryHeight)
-                }
-                self.finish(global)
+                })
             }
             panel.contentView = view
             let border = NSHostingView(rootView: SelectorBorderLayer(model: model, screenIndex: index))
             border.frame = view.bounds
             border.autoresizingMask = [.width, .height]
             view.addSubview(border)
-            let hint = NSHostingView(rootView: SelectorHint(model: model))
             hint.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(hint)
             NSLayoutConstraint.activate([
@@ -175,16 +195,29 @@ final class RegionSelector {
         }
         let mouse = NSEvent.mouseLocation
         let keyPanel = panels.first { $0.frame.contains(mouse) } ?? panels.first
-        keyPanel?.makeKey()
+        // Ordered front once more as the key panel: a panel that is only made key gets no keys.
+        keyPanel?.makeKeyAndOrderFront(nil)
         keyPanel?.makeFirstResponder(keyPanel?.contentView)
+        NSCursor.crosshair.set()
+
+        // The dimmed panels fit the displays as they are now. When those change, or the Mac locks, it is over.
+        let stop: @Sendable (Notification) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.cancel() } }
+        for (center, name) in [(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification),
+                               (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification),
+                               (NSWorkspace.shared.notificationCenter, NSWorkspace.sessionDidResignActiveNotification)] {
+            tokens.append((center, center.addObserver(forName: name, object: nil, queue: .main, using: stop)))
+        }
     }
 
     private func finish(_ rect: CGRect?) {
+        guard let continuation else { return }
+        self.continuation = nil
+        for (center, token) in tokens { center.removeObserver(token) }
+        tokens.removeAll()
         if rect != nil { Haptics.play(.tick) }
         for panel in panels { panel.orderOut(nil) }
         panels.removeAll()
-        let continuation = self.continuation
-        self.continuation = nil
-        continuation?.resume(returning: rect)
+        NSCursor.arrow.set()
+        continuation.resume(returning: rect)
     }
 }

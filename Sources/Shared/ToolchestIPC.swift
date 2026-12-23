@@ -1,7 +1,7 @@
 // The private channels between Toolchest and its extensions, compiled into all of them.
 //
 // For each channel Toolchest opens a Mach message port and writes a fresh random secret to an
-// owner-only file at every start. A sandboxed extension may look up only its port and read only
+// owner-only file at every start, and takes both away when it quits or the tool goes off. A sandboxed extension may look up only its port and read only
 // its secret file (its sandbox exceptions), and must present the secret with every request. Web
 // pages and sandboxed apps can reach neither, and Toolchest rejects any message whose secret doesn't
 // match.
@@ -50,6 +50,12 @@ enum FinderIPC {
     /// Relative to the user's real home folder (not the extension's container).
     static let secretRelativePath = "Library/Application Support/Toolchest/IPC/finder.secret"
     static var secretURL: URL { URL(fileURLWithPath: ToolchestIPC.realHome).appendingPathComponent(secretRelativePath) }
+    /// Stands in the secret's place while the right-click extras are on and Toolchest is not running. It opens
+    /// nothing: it tells the extension that its menu belongs there and that Toolchest has to be started first.
+    /// With no file at all the extras are off, and the menu stays away.
+    static let asleep = "asleep"
+    /// How many items one request may carry.
+    static let pathLimit = 5_000
 
     struct Message: Codable, Equatable, Sendable {
         var secret: String
@@ -62,8 +68,6 @@ enum FinderIPC {
         case accepted = 1
         case rejected = 2
     }
-
-    static func secretsMatch(_ a: String, _ b: String) -> Bool { ToolchestIPC.secretsMatch(a, b) }
 }
 
 /// Widgets and Control Center controls → Toolchest.

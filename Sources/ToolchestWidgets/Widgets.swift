@@ -125,7 +125,7 @@ struct KeepAwakeControl: ControlWidget {
             ControlWidgetToggle("Keep Awake", isOn: on, action: SetKeepAwakeIntent()) { isOn in
                 Label(isOn ? "Awake" : "Off", systemImage: isOn ? "cup.and.heat.waves.fill" : "cup.and.saucer")
             }
-            .tint(Brand.accent.color)
+            .tint(Look.accent)
         }
         .displayName("Keep Awake")
         .description("Keeps the Mac awake until you turn it off.")
@@ -138,7 +138,7 @@ struct MicMuteControl: ControlWidget {
             ControlWidgetToggle("Mute Microphone", isOn: muted, action: SetMicMuteIntent()) { isMuted in
                 Label(isMuted ? "Muted" : "Live", systemImage: isMuted ? "mic.slash.fill" : "mic.fill")
             }
-            .tint(Brand.accent.color)
+            .tint(Look.accent)
         }
         .displayName("Mute Microphone")
         .description("Mutes the current input device.")
@@ -161,7 +161,7 @@ struct CleaningModeControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "info.gabrimatic.toolchest.control.cleaning") {
             ControlWidgetButton(action: CleaningModeControlIntent()) {
-                Label("Cleaning Mode", systemImage: "display")
+                Label("Cleaning Mode", systemImage: "bubbles.and.sparkles")
             }
         }
         .displayName("Cleaning Mode")
@@ -210,7 +210,7 @@ struct KeepAwakeWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "info.gabrimatic.toolchest.widget.keep-awake", provider: StateProvider()) { entry in
             KeepAwakeWidgetView(state: entry.state)
-                .containerBackground(for: .widget) { Brand.ground.color }
+                .containerBackground(for: .widget) { Look.ground }
         }
         .configurationDisplayName("Keep Awake")
         .description("Shows whether the Mac is kept awake, and for how long.")
@@ -222,7 +222,7 @@ struct AudioWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "info.gabrimatic.toolchest.widget.audio", provider: StateProvider()) { entry in
             AudioWidgetView(state: entry.state)
-                .containerBackground(for: .widget) { Brand.ground.color }
+                .containerBackground(for: .widget) { Look.ground }
         }
         .configurationDisplayName("Audio Devices")
         .description("The current output and input, with a mic mute button.")

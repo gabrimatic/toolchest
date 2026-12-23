@@ -42,7 +42,15 @@ enum FileNaming {
                 return nil
             }
             let ok = data.withUnsafeBytes { buffer in
-                buffer.isEmpty || write(fd, buffer.baseAddress, buffer.count) == buffer.count
+                // A network disk may take a large file in several bites.
+                var done = 0
+                while done < buffer.count {
+                    let count = write(fd, buffer.baseAddress?.advanced(by: done), buffer.count - done)
+                    if count < 0, errno == EINTR { continue }
+                    guard count > 0 else { return false }
+                    done += count
+                }
+                return true
             }
             close(fd)
             if ok { return url }
@@ -106,7 +114,7 @@ enum FileNaming {
         let name = "\(url.deletingPathExtension().lastPathComponent) (no location)" + (ext.isEmpty ? "" : ".\(ext)")
         guard let staging = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                                          appropriateFor: folder, create: true) else {
-            return .failed("Couldn’t prepare a private place to write the copy")
+            return .failed("There is no room to write the copy.")
         }
         defer { try? FileManager.default.removeItem(at: staging) }
         let staged = staging.appendingPathComponent("copy" + (ext.isEmpty ? "" : ".\(ext)"))
@@ -133,11 +141,11 @@ enum FileNaming {
                 properties[kCGImageDestinationLossyCompressionQuality] = 1.0
                 CGImageDestinationAddImageFromSource(fallback, source, index, properties as CFDictionary)
             }
-            guard CGImageDestinationFinalize(fallback) else { return .failed("ImageIO could not write the copy") }
+            guard CGImageDestinationFinalize(fallback) else { return .failed("macOS could not write the copy.") }
         }
-        guard hasLocation(staged) == false else { return .failed("The copy still had location data, so it was discarded") }
+        guard hasLocation(staged) == false else { return .failed("The copy still had a location, so it was thrown away.") }
         guard let placed = placeExclusively(staged, as: name, in: folder) else {
-            return .failed("Couldn’t save the copy in \(folder.lastPathComponent)")
+            return .failed("The copy could not be saved in \(folder.lastPathComponent).")
         }
         return .written(placed)
     }

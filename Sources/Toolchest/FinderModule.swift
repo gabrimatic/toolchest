@@ -7,21 +7,23 @@ import FinderSync
 @MainActor
 final class FinderModule {
     var settings = FinderSettings()
+    private var active = false
     private var history = ClosedFolderHistory()
     private var observer: AXObserver?
     private var observedPID: pid_t = 0
     private var windowPaths: [AXElement: String] = [:]
-    private var refreshWork: DispatchWorkItem?
-    private var automationDeniedShown = false
+    private var refresh: Task<Void, Never>?
+    private var cutWatch: Task<Void, Never>?
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var finder: NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+        NSRunningApplication.runningApplications(withBundleIdentifier: Automation.finder).first
     }
 
     let ipc = IPCServer(portName: FinderIPC.portName, secretURL: FinderIPC.secretURL)
 
-    func apply(_ settings: FinderSettings) {
+    /// `keys` is false while Toolchest is paused: the right-click menu still works, the keys do not.
+    func apply(_ settings: FinderSettings, keys: Bool) {
         self.settings = settings
         ipc.onRequest = { [weak self] data in
             guard let self, let message = try? JSONDecoder().decode(FinderIPC.Message.self, from: data),
@@ -34,66 +36,77 @@ final class FinderModule {
         } else {
             ipc.stop()
         }
-        if settings.enabled && settings.reopenClosed && AXIsProcessTrusted() {
-            observeFinder()
-        } else {
-            stopObserving()
-        }
+        active = keys && settings.enabled && settings.reopenClosed && ToolAccess.isAllowed(.accessibility)
+        if active { observeFinder() } else { stopObserving() }
     }
 
-    // MARK: Finder scripting
+    /// Toolchest is quitting. The Finder menu stays while the tool is on, and its next use starts Toolchest again.
+    func shutdown() {
+        stopObserving()
+        ipc.stop(leaving: settings.enabled && settings.rightClickExtras ? FinderIPC.asleep : nil)
+    }
 
-    /// The folder shown in the front Finder window; with `desktopFallback`, the Desktop when no
-    /// window is open. nil when the front window isn't a folder (Recents, AirDrop, search).
-    func frontFolder(desktopFallback: Bool, timeout: Int = 2) -> URL? {
-        guard AppleScript.isRunning("com.apple.finder") else { return nil }
-        let fallback = desktopFallback ? "return POSIX path of (desktop as alias)" : "return \"\""
-        // A hung Finder must not hold Toolchest's main thread for the system's two-minute Apple Event timeout.
-        let result = AppleScript.run("""
-        with timeout of \(max(timeout, 1)) seconds
-            tell application "Finder"
-                if (count of Finder windows) is 0 then
-                    \(fallback)
-                end if
-                try
-                    return POSIX path of (target of front Finder window as alias)
-                on error
-                    return ""
-                end try
-            end tell
-        end timeout
-        """)
-        switch result {
-        case .success(let path) where !path.isEmpty:
-            return URL(fileURLWithPath: path, isDirectory: true)
-        case .failure(.notPermitted):
-            // Once per launch: this runs on every Finder window switch while reopen tracking is on.
-            if !automationDeniedShown {
-                automationDeniedShown = true
-                NeedsAccess.shared.present(.automationFinder, for: "Finder shortcuts")
+    // MARK: Asking Finder
+
+    private enum Place { case folder(URL), nowhere, notAllowed }
+
+    /// The folder new things go into: the front window's, or the Desktop when no window is open or the
+    /// Desktop itself has the focus. Recents, AirDrop and searches show files from everywhere, so they are
+    /// no place.
+    private func currentFolder() async -> Place {
+        let desktop = AppleEvents.Object.property("pURL", of: .property("desk", of: .app))
+        var object = AppleEvents.Object.property("pURL", of: .property("fvtg", of: .element("brow", 1, of: .app)))
+        if let pid = finder?.processIdentifier, AXElement.application(pid, timeout: 0.15).element(kAXFocusedWindowAttribute)?.subrole == "AXDesktop" { object = desktop }
+        switch await AppleEvents.get(object, from: Automation.finder) {
+        case .success(let answer): return answer.file.map(Place.folder) ?? .nowhere
+        case .failure(.notPermitted): return .notAllowed
+        case .failure: break
+        }
+        // No folder there. With no window at all, that means the Desktop.
+        if case .success = await AppleEvents.get(.property("ID  ", of: .element("brow", 1, of: .app)), from: Automation.finder) { return .nowhere }
+        if case .success(let answer) = await AppleEvents.get(desktop, from: Automation.finder), let url = answer.file { return .folder(url) }
+        return .nowhere
+    }
+
+    /// Runs `work` with the current folder, or says why there is none.
+    private func inCurrentFolder(for feature: String, _ work: @escaping @MainActor (URL) -> Void) {
+        ToolAccess.use(.finder, for: feature) {
+            Task {
+                switch await self.currentFolder() {
+                case .folder(let folder): work(folder)
+                case .nowhere: HUD.shared.error("There is no folder here", "Open a folder window first.")
+                case .notAllowed: HUD.shared.error("Finder did not answer", "Toolchest’s settings, under Permissions, have the switch for it.")
+                }
             }
-            return nil
-        default:
-            return nil
         }
     }
 
     private func select(_ url: URL, rename: Bool) {
-        _ = AppleScript.run("tell application \"Finder\" to select (POSIX file \(AppleScript.quoted(url.path)) as alias)")
-        guard rename, let pid = finder?.processIdentifier else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        Task {
+            _ = await AppleEvents.send("misc", "slct", ["----": NSAppleEventDescriptor(fileURL: url)], to: Automation.finder, timeout: 2)
+            guard rename, let pid = finder?.processIdentifier else { return }
+            try? await Task.sleep(for: .milliseconds(200))
             Synth.postKey(36, flags: [], toPID: pid) // Return: Finder's rename
         }
     }
 
     // MARK: Keyboard features
 
+    /// The copy that stands in for the cut takes Finder a moment, longer for many files.
     func cut(changeCountBefore: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            let count = NSPasteboard.general.changeCount
-            guard count != changeCountBefore, Pasteboard.kind() == .files else { return }
-            EventTap.shared.setCutChangeCount(count)
-            HUD.shared.show("scissors", "Cut", detail: "Press ⌘V in a folder to move here.")
+        cutWatch?.cancel()
+        cutWatch = Task {
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled else { return }
+                let count = Pasteboard.changeCount
+                guard count != changeCountBefore else { continue }
+                guard Pasteboard.kind() == .files else { return }
+                EventTap.shared.setCutChangeCount(count)
+                let files = Pasteboard.fileCount
+                HUD.shared.show("scissors", files > 1 ? "\(files) items cut" : "Cut", detail: "Press ⌘V in a folder to move \(files > 1 ? "them" : "it") there.")
+                return
+            }
         }
     }
 
@@ -102,72 +115,85 @@ final class FinderModule {
     }
 
     func newTextFile() {
-        guard let folder = frontFolder(desktopFallback: true) else {
-            HUD.shared.error("No folder here", "Open a folder window first.")
-            return
+        inCurrentFolder(for: Tool.newTextFile.title) { folder in
+            guard let url = FileNaming.createNew("untitled.txt", in: folder, data: Data()) else {
+                return HUD.shared.error("Could not make the file", "You may not be allowed to write in \(folder.lastPathComponent).")
+            }
+            self.select(url, rename: true)
         }
-        guard let url = FileNaming.createNew("untitled.txt", in: folder, data: Data()) else {
-            HUD.shared.error("Couldn’t create the file", "You may not have permission to write in \(folder.lastPathComponent).")
-            return
-        }
-        select(url, rename: true)
     }
 
     func pasteAsFile() {
-        guard let folder = frontFolder(desktopFallback: true) else {
-            HUD.shared.error("No folder here", "Open a folder window first.")
-            return
-        }
+        // Read before anything else can change the clipboard.
         let pasteboard = NSPasteboard.general
-        let stamp = FileNaming.timestamp()
-        var written: URL?
-        if let png = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }) {
-            written = FileNaming.createNew("Pasted Image \(stamp).png", in: folder, data: png)
-        } else if let text = pasteboard.string(forType: .string) {
-            written = FileNaming.createNew("Pasted Text \(stamp).txt", in: folder, data: Data(text.utf8))
+        let image = pasteboard.data(forType: .png).map { ($0, false) } ?? pasteboard.data(forType: .tiff).map { ($0, true) }
+        let text = image == nil ? pasteboard.string(forType: .string) : nil
+        guard image != nil || text != nil else {
+            if pasteboard.accessBehavior == .alwaysDeny {
+                return HUD.shared.error("macOS keeps the clipboard from Toolchest", "Allow it in System Settings > Privacy & Security > Paste from Other Apps.")
+            }
+            return HUD.shared.error("Nothing to save", "The clipboard holds no picture or text.")
         }
-        guard let written else {
-            HUD.shared.error("Couldn’t paste as a file", "Nothing usable on the clipboard, or the folder is read-only.")
-            return
+        inCurrentFolder(for: Tool.pasteAsFile.title) { folder in
+            Task {
+                let stamp = FileNaming.timestamp()
+                // Turning a large picture into a PNG takes a while, so not here.
+                let written = await Task.detached(priority: .userInitiated) { () -> URL? in
+                    if let (data, convert) = image {
+                        guard let png = convert ? NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) : data else { return nil }
+                        return FileNaming.createNew("Pasted Image \(stamp).png", in: folder, data: png)
+                    }
+                    return text.flatMap { FileNaming.createNew("Pasted Text \(stamp).txt", in: folder, data: Data($0.utf8)) }
+                }.value
+                guard let written else {
+                    return HUD.shared.error("Could not save the file", "You may not be allowed to write in \(folder.lastPathComponent).")
+                }
+                self.select(written, rename: false)
+                HUD.shared.show("doc.badge.plus", "Saved as a file", detail: written.lastPathComponent)
+            }
         }
-        select(written, rename: false)
-        HUD.shared.show("doc.badge.plus", "Pasted as \(written.lastPathComponent)")
     }
 
-    /// ⌘W in Finder: remember the folder, then let Finder close the window or tab. The key was held
-    /// back by the tap, so it is always handed on, even when Finder doesn't answer within a second
-    /// (the tracked folder of the focused window stands in then).
+    /// ⌘W in Finder: remember the folder, then let Finder close the window or tab. The tap held the key
+    /// back, so it is always handed on. The folder is known already from watching the window; only when it
+    /// is not does Finder have to say.
     func close() {
-        defer {
-            if let pid = finder?.processIdentifier { Synth.postKey(13, flags: .maskCommand, toPID: pid) }
+        guard let pid = finder?.processIdentifier else { return }
+        let window = AXElement.application(pid, timeout: 0.15).element(kAXFocusedWindowAttribute)
+        let closeKey = KeyLayout.current.key(13)
+        func passOn() { Synth.postKey(closeKey, flags: .maskCommand, toPID: pid) }
+        // An info or settings window is no folder.
+        guard let window, window.subrole == "AXStandardWindow" else { return passOn() }
+        if let path = windowPaths[window] {
+            history.push(path, now: now)
+            return passOn()
         }
-        if let path = frontFolder(desktopFallback: false, timeout: 1)?.path {
-            history.push(path, now: now)
-        } else if let pid = finder?.processIdentifier,
-                  let window = AXElement.application(pid, timeout: 0.15).element(kAXFocusedWindowAttribute),
-                  window.subrole == "AXStandardWindow", let path = windowPaths[window] {
-            history.push(path, now: now)
+        Task {
+            if let path = await frontWindowFolder(timeout: 0.6)?.path { history.push(path, now: now) }
+            passOn()
         }
     }
 
     func reopen() {
         guard let path = history.pop(exists: { FileManager.default.fileExists(atPath: $0) }) else {
-            HUD.shared.show("arrow.uturn.backward", "No closed Finder window to reopen")
+            HUD.shared.show("arrow.uturn.backward", "No closed window to bring back")
             return
         }
         NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
     }
 
-    // MARK: Watching window closes (the red button)
+    // MARK: Watching windows, so a closed one can come back
 
     func finderRelaunched() {
+        guard active else { return }
         stopObserving()
-        apply(settings)
+        observeFinder()
     }
 
-    private func observeFinder() {
+    private func observeFinder(attempt: Int = 0) {
         guard let finder, observer == nil || observedPID != finder.processIdentifier else { return }
         stopObserving()
+        let pid = finder.processIdentifier
         var created: AXObserver?
         let callback: AXObserverCallback = { _, element, notification, refcon in
             guard let refcon else { return }
@@ -176,18 +202,26 @@ final class FinderModule {
             let wrapped = AXElement(element)
             MainActor.assumeIsolated { module.axNotification(name, element: wrapped) }
         }
-        guard AXObserverCreate(finder.processIdentifier, callback, &created) == .success, let created else { return }
-        observer = created
-        observedPID = finder.processIdentifier
-        let app = AXElement.application(finder.processIdentifier)
+        let app = AXElement.application(pid)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        AXObserverAddNotification(created, app.ref, kAXFocusedWindowChangedNotification as CFString, refcon)
+        guard AXObserverCreate(pid, callback, &created) == .success, let created,
+              AXObserverAddNotification(created, app.ref, kAXFocusedWindowChangedNotification as CFString, refcon) == .success else {
+            // Finder has only just started and does not answer yet.
+            guard attempt < 5 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                if self?.active == true, self?.observer == nil { self?.observeFinder(attempt: attempt + 1) }
+            }
+            return
+        }
         AXObserverAddNotification(created, app.ref, kAXTitleChangedNotification as CFString, refcon)
+        observer = created
+        observedPID = pid
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
         scheduleRefresh()
     }
 
     private func stopObserving() {
+        refresh?.cancel()
         if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode) }
         observer = nil
         observedPID = 0
@@ -202,25 +236,26 @@ final class FinderModule {
         }
     }
 
-    /// Remembers which folder the focused Finder window shows, coalescing bursts of notifications.
+    /// Remembers which folder the focused Finder window shows, once a burst of notifications is over.
     private func scheduleRefresh() {
-        refreshWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.refreshFocusedWindow() }
-        refreshWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+        refresh?.cancel()
+        // Asked for on the spot only when a tool needs an answer: a prompt out of nowhere explains nothing.
+        guard ToolAccess.isAllowed(.finder) else { return }
+        refresh = Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled, let observer, observedPID > 0 else { return }
+            guard let window = AXElement.application(observedPID).element(kAXFocusedWindowAttribute), window.subrole == "AXStandardWindow",
+                  let path = await frontWindowFolder(timeout: 2)?.path, !Task.isCancelled else { return }
+            if windowPaths[window] == nil {
+                AXObserverAddNotification(observer, window.ref, kAXUIElementDestroyedNotification as CFString, Unmanaged.passUnretained(self).toOpaque())
+            }
+            windowPaths[window] = path
+        }
     }
 
-    private func refreshFocusedWindow() {
-        guard let observer, observedPID > 0 else { return }
-        let app = AXElement.application(observedPID)
-        guard let window = app.element(kAXFocusedWindowAttribute), window.subrole == "AXStandardWindow",
-              let path = frontFolder(desktopFallback: false)?.path else { return }
-        if windowPaths[window] == nil {
-            AXObserverAddNotification(observer, window.ref, kAXUIElementDestroyedNotification as CFString,
-                                      Unmanaged.passUnretained(self).toOpaque())
-        }
-        windowPaths[window] = path
-        if windowPaths.count > 100 { windowPaths.removeAll() }
+    private func frontWindowFolder(timeout: TimeInterval) async -> URL? {
+        let target = AppleEvents.Object.property("pURL", of: .property("fvtg", of: .element("brow", 1, of: .app)))
+        return try? await AppleEvents.get(target, from: Automation.finder, timeout: timeout).get().file
     }
 
     // MARK: Right-click extras
@@ -246,17 +281,20 @@ final class FinderModule {
     /// Returns false when the request is refused.
     func handle(_ message: FinderIPC.Message) -> Bool {
         guard acceptsExtensionRequests,
-              NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder",
-              let request = FinderRequest(message) else { return false }
-        // Finder answers through Apple Events, so check membership on the next turn and reply now.
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            guard let allowed = self.finderSelectionAndTargets(),
-                  FinderRequest.allPathsAllowed(request.urls.map(\.path), allowed: allowed) else {
-                HUD.shared.error("Request refused", "The items aren’t selected in Finder.")
-                return
+              NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder" else { return false }
+        guard message.paths.count <= FinderIPC.pathLimit else {
+            HUD.shared.error("Too many items at once", "Up to \(FinderIPC.pathLimit.formatted()) work together. Nothing was changed.")
+            return true
+        }
+        guard let request = FinderRequest(message) else { return false }
+        // Finder still waits for the extension's menu, so its selection is asked for after this reply.
+        ToolAccess.use(.finder, for: Tool.rightClickExtras.title) {
+            Task {
+                guard let allowed = await self.selectionAndFolders(), FinderRequest.allPathsAllowed(request.urls.map(\.path), allowed: allowed) else {
+                    return HUD.shared.error("Nothing was done", "Those items are no longer selected in Finder.")
+                }
+                self.perform(request)
             }
-            self.perform(request)
         }
         return true
     }
@@ -275,39 +313,20 @@ final class FinderModule {
         }
     }
 
-    /// Paths of Finder's selection, its insertion location and the front window's folder.
-    /// nil when Finder can't be asked (no Automation permission): the request is then refused.
-    func finderSelectionAndTargets() -> Set<String>? {
-        let result = AppleScript.run("""
-        tell application "Finder"
-            set out to {}
-            repeat with anItem in (get selection)
-                try
-                    set end of out to POSIX path of (anItem as alias)
-                end try
-            end repeat
-            try
-                set end of out to POSIX path of (insertion location as alias)
-            end try
-            try
-                set end of out to POSIX path of (target of front Finder window as alias)
-            end try
-            set AppleScript's text item delimiters to linefeed
-            return out as text
-        end tell
-        """)
-        guard case .success(let text) = result else {
-            if case .failure(.notPermitted) = result {
-                NeedsAccess.shared.present(.automationFinder, for: "Right-click extras")
-            }
-            return nil
-        }
-        return Set(text.split(separator: "\n").map { FinderRequest.normalize(String($0)) })
+    /// Paths of Finder's selection, the folder a new item would go into and the front window's folder.
+    /// nil when Finder cannot be asked: the request is then refused.
+    private func selectionAndFolders() async -> Set<String>? {
+        guard case .success(let selection) = await AppleEvents.get(.property("sele", of: .app), from: Automation.finder, as: "alst", timeout: 5) else { return nil }
+        var paths = Set(selection.items.compactMap(\.file?.path))
+        if case .success(let place) = await AppleEvents.get(.property("pins", of: .app), from: Automation.finder),
+           case .success(let url) = await AppleEvents.get("pURL", ofReturned: place, from: Automation.finder), let path = url.file?.path { paths.insert(path) }
+        if let path = await frontWindowFolder(timeout: 2)?.path { paths.insert(path) }
+        return Set(paths.map(FinderRequest.normalize))
     }
 
     private func openIn(_ bundleID: String, _ urls: [URL]) {
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-            HUD.shared.error("App not installed", bundleID)
+            HUD.shared.error("That app is not installed any more")
             return
         }
         NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
@@ -370,36 +389,34 @@ final class FinderModule {
             try FileManager.default.copyItem(at: template, to: destination)
             select(destination, rename: true)
         } catch {
-            HUD.shared.error("Couldn’t create the file", error.localizedDescription)
+            HUD.shared.error("Could not make the file", error.localizedDescription)
         }
     }
 
     private func transfer(_ urls: [URL], move: Bool) {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = move ? "Move Here" : "Copy Here"
-        panel.message = move ? "Move \(Self.describe(urls)) to:" : "Copy \(Self.describe(urls)) to:"
-        NSApp.activate()
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        var failures: [String] = []
-        var done = 0
-        for url in urls {
-            let target = FileNaming.unique(url.lastPathComponent, in: destination)
-            do {
-                if move { try FileManager.default.moveItem(at: url, to: target) } else { try FileManager.default.copyItem(at: url, to: target) }
-                done += 1
-            } catch {
-                failures.append(url.lastPathComponent)
+        let what = Self.describe(urls)
+        FilePicker.folder(prompt: move ? "Move Here" : "Copy Here", message: move ? "Move \(what) to:" : "Copy \(what) to:") { destination in
+            // Already there: moving would only give it a second name.
+            let items = move ? urls.filter { $0.deletingLastPathComponent().standardizedFileURL != destination.standardizedFileURL } : urls
+            guard !items.isEmpty else { return HUD.shared.show("folder", "Already in \(destination.lastPathComponent)") }
+            HUD.shared.busy(move ? "folder" : "plus.square.on.square", "\(move ? "Moving" : "Copying") \(what)…")
+            Task {
+                // Another disk or a large folder takes its time, so the work has a thread of its own.
+                let failures = await Task.detached(priority: .userInitiated) { () -> [String] in
+                    items.filter { item in
+                        let target = FileNaming.unique(item.lastPathComponent, in: destination)
+                        do {
+                            if move { try FileManager.default.moveItem(at: item, to: target) } else { try FileManager.default.copyItem(at: item, to: target) }
+                            return false
+                        } catch { return true }
+                    }.map(\.lastPathComponent)
+                }.value
+                if failures.isEmpty {
+                    HUD.shared.show(move ? "folder.fill" : "plus.square.fill.on.square.fill", "\(move ? "Moved" : "Copied") \(what)", detail: "To \(destination.lastPathComponent)")
+                } else {
+                    HUD.shared.error("\(items.count - failures.count) of \(items.count) done", "Could not \(move ? "move" : "copy") \(failures.prefix(3).joined(separator: ", ")).")
+                }
             }
-        }
-        if failures.isEmpty {
-            HUD.shared.show(move ? "folder.fill" : "plus.square.on.square", "\(move ? "Moved" : "Copied") \(Self.describe(urls))",
-                            detail: "to \(destination.lastPathComponent)")
-        } else {
-            HUD.shared.error("\(done) of \(urls.count) done", "Couldn’t \(move ? "move" : "copy"): " + failures.prefix(3).joined(separator: ", "))
         }
     }
 
@@ -415,13 +432,13 @@ final class FinderModule {
             values.labelNumber = label
             do { try url.setResourceValues(values) } catch { failed += 1 }
         }
-        if failed > 0 { HUD.shared.error("Couldn’t tag \(failed) item\(failed == 1 ? "" : "s")") }
+        if failed > 0 { HUD.shared.error("Could not tag \(failed == 1 ? "1 item" : "\(failed) items")") }
     }
 
     private func checksum(_ urls: [URL]) {
         let files = urls.filter { !$0.hasDirectoryPath }
         guard !files.isEmpty else { return }
-        HUD.shared.show("number", "Computing SHA-256…", duration: 30)
+        HUD.shared.busy("number", "Working out the SHA-256…")
         Task.detached(priority: .userInitiated) {
             var lines: [String] = []
             var failure: String?
@@ -436,7 +453,7 @@ final class FinderModule {
             let text = lines.joined(separator: "\n")
             await MainActor.run {
                 if let failure, lines.isEmpty {
-                    HUD.shared.error("Couldn’t read the file", failure)
+                    HUD.shared.error("Could not read the file", failure)
                     return
                 }
                 NSPasteboard.general.clearContents()
@@ -455,7 +472,7 @@ final class FinderModule {
                 switch FileNaming.stripLocation(url) {
                 case .written(let output): written.append(output)
                 case .noLocation: none += 1
-                case .unsupported: problems.append("\(url.lastPathComponent) isn’t a supported image")
+                case .unsupported: problems.append("\(url.lastPathComponent) is not a picture Toolchest can read.")
                 case .failed(let message): problems.append(message)
                 }
             }
@@ -465,11 +482,11 @@ final class FinderModule {
                 if let problem = problems.first {
                     HUD.shared.error("Location not removed", problem)
                 } else if written.isEmpty {
-                    HUD.shared.show("location.slash", none == 1 ? "This photo has no location" : "No location found")
+                    HUD.shared.show("location.slash", none == 1 ? "This photo has no location" : "None of them has a location")
                 } else {
                     HUD.shared.show("location.slash.fill", written.count == 1 ? "Saved a copy without location" : "Saved \(written.count) copies without location",
                                     detail: written.count == 1 ? written[0].lastPathComponent : "The originals are unchanged.")
-                    _ = AppleScript.run("tell application \"Finder\" to select (POSIX file \(AppleScript.quoted(written[0].path)) as alias)")
+                    self.select(written[0], rename: false)
                 }
             }
         }
@@ -488,7 +505,7 @@ struct FinderRequest: Equatable {
     /// refused where a folder is needed). Folder-only actions resolve symlinks first and require a
     /// real directory.
     init?(_ message: FinderIPC.Message) {
-        guard let action = Action(rawValue: message.action), !message.paths.isEmpty, message.paths.count <= 500 else { return nil }
+        guard let action = Action(rawValue: message.action), !message.paths.isEmpty, message.paths.count <= FinderIPC.pathLimit else { return nil }
         var urls: [URL] = []
         for path in message.paths {
             guard path.hasPrefix("/"), !path.split(separator: "/").contains(".."), FileNaming.lexists(path) else { return nil }

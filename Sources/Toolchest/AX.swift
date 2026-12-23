@@ -92,6 +92,13 @@ struct AXElement: @unchecked Sendable, Hashable {
         return set(kAXSizeAttribute, value)
     }
 
+    /// Position, size, then position again: apps clamp the size to what fits at the current position.
+    func setFrame(_ frame: CGRect) {
+        setPosition(frame.origin)
+        setSize(frame.size)
+        setPosition(frame.origin)
+    }
+
     var actionNames: [String] {
         var names: CFArray?
         guard AXUIElementCopyActionNames(ref, &names) == .success, let list = names as? [String] else { return [] }

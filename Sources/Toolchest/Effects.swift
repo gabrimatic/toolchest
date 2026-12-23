@@ -10,8 +10,8 @@ struct SelectionBorder: View {
     var body: some View {
         let lineWidth: CGFloat = highContrast ? 2.5 : 1.5
         ZStack {
-            Rectangle().stroke(Color(nsColor: Brand.ink.ns.withAlphaComponent(0.7)), lineWidth: lineWidth + 1)
-            Rectangle().stroke(Color(nsColor: Brand.ice.ns), lineWidth: lineWidth)
+            Rectangle().stroke(Look.ink.opacity(0.7), lineWidth: lineWidth + 1)
+            Rectangle().stroke(Look.ice, lineWidth: lineWidth)
         }
         .frame(width: rect.width, height: rect.height)
         .position(x: rect.midX, y: rect.midY)
@@ -26,13 +26,15 @@ struct SelectionBorder: View {
 final class WindowAnimator: NSObject {
     private var link: CADisplayLink?
     private var window: AXElement?
+    private var done: (() -> Void)?
     private var from = CGFloat(0), to = CGFloat(0), width = CGFloat(0)
     private var start: CFTimeInterval = 0
     private let duration: CFTimeInterval = 0.2
 
     /// Grows `window`'s height from `from` to `to` on `screen`'s display link.
-    func growHeight(of window: AXElement, from: CGFloat, to: CGFloat, width: CGFloat, on screen: NSScreen) {
+    func growHeight(of window: AXElement, from: CGFloat, to: CGFloat, width: CGFloat, on screen: NSScreen, done: @escaping () -> Void) {
         link?.invalidate()
+        self.done = done
         self.window = window
         self.from = from
         self.to = to
@@ -43,15 +45,22 @@ final class WindowAnimator: NSObject {
         self.link = link
     }
 
+    func stop() {
+        link?.invalidate()
+        link = nil
+        window = nil
+        done = nil
+    }
+
     @objc private func step(_ link: CADisplayLink) {
         if start == 0 { start = link.timestamp }
         let t = min((link.timestamp - start) / duration, 1)
         let eased = 1 - pow(1 - t, 3)
         window?.setSize(CGSize(width: width, height: from + (to - from) * eased))
         if t >= 1 {
-            link.invalidate()
-            self.link = nil
-            window = nil
+            let done = self.done
+            stop()
+            done?()
         }
     }
 }

@@ -18,6 +18,9 @@ set -euo pipefail
 
 REPO="gabrimatic/toolchest"
 BUNDLE_ID="info.gabrimatic.toolchest"
+# Releases are signed with this certificate from 1.1.0 on, so an update keeps its permissions.
+CERTIFICATE="af886396ab83ddd65e76624977d031066311e58b"
+CERTIFICATE_SINCE="1.1.0"
 BASE_URL="${TOOLCHEST_BASE_URL:-https://github.com/$REPO/releases/download}"
 MIN_MACOS=26
 OPEN_APP=true
@@ -115,9 +118,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-curl -fsSL --retry 3 -o "$WORK/$ZIP_NAME" "$RELEASE_URL/$ZIP_NAME" \
+# The file is checked as well as curl's exit status: with --retry, some curl versions report success
+# after a 404 and write nothing.
+curl -fsSL --retry 3 -o "$WORK/$ZIP_NAME" "$RELEASE_URL/$ZIP_NAME" && [[ -s "$WORK/$ZIP_NAME" ]] \
   || fail "Could not download $RELEASE_URL/$ZIP_NAME. Check your connection, and that release $VERSION exists."
-curl -fsSL --retry 3 -o "$WORK/$SUMS_NAME" "$RELEASE_URL/$SUMS_NAME" \
+curl -fsSL --retry 3 -o "$WORK/$SUMS_NAME" "$RELEASE_URL/$SUMS_NAME" && [[ -s "$WORK/$SUMS_NAME" ]] \
   || fail "Could not download $RELEASE_URL/$SUMS_NAME. Without the checksum list the download cannot be verified."
 
 EXPECTED="$(awk -v f="$ZIP_NAME" '$2 == f { print $1 }' "$WORK/$SUMS_NAME")"
@@ -136,6 +141,11 @@ ditto -x -k "$WORK/$ZIP_NAME" "$WORK/unpacked" || fail "Could not unpack $ZIP_NA
 NEW_APP="$WORK/unpacked/Toolchest.app"
 [[ -d "$NEW_APP" ]] || fail "$ZIP_NAME does not contain Toolchest.app. Nothing was installed."
 codesign --verify --strict --deep "$NEW_APP" 2>/dev/null || fail "Toolchest.app in the download has a broken signature. Nothing was installed."
+if [[ "$(printf '%s\n%s\n' "$CERTIFICATE_SINCE" "$VERSION" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" == "$CERTIFICATE_SINCE" ]]; then
+  codesign --verify -R="identifier \"$BUNDLE_ID\" and certificate leaf = H\"$CERTIFICATE\"" "$NEW_APP" 2>/dev/null \
+    || fail "Toolchest.app in the download is not signed by this project. Nothing was installed."
+  say "  Signature verified"
+fi
 FOUND_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$NEW_APP/Contents/Info.plist" 2>/dev/null || true)"
 [[ "$FOUND_ID" == "$BUNDLE_ID" ]] || fail "The app in the download is not Toolchest (bundle id '$FOUND_ID'). Nothing was installed."
 
@@ -143,7 +153,8 @@ FOUND_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$NEW_APP/Con
 
 DEST="$INSTALL_DIR/Toolchest.app"
 
-# Quit the copy that is about to be replaced, so it can undo its changes (the Caps Lock mapping, power assertions) first. Another copy elsewhere is left alone.
+# Quit the copy that is about to be replaced, so it can put back what it changed (Caps Lock, Keep Awake) first.
+# Another copy elsewhere is left alone.
 for pid in $(pgrep -x Toolchest 2>/dev/null || true); do
   if [[ "$(ps -p "$pid" -o comm= 2>/dev/null)" == "$DEST/Contents/MacOS/Toolchest" ]]; then
     say "  Quitting the running Toolchest"
@@ -184,7 +195,7 @@ fi
 
 say ""
 if [[ "$OPEN_APP" == true ]]; then
-  say "${GREEN}Done.${NC} Toolchest is open. Its welcome window walks through the permissions."
+  say "${GREEN}Done.${NC} Toolchest is open. Its welcome window lets you choose your tools and shows what each one needs."
 else
   say "${GREEN}Done.${NC} Toolchest is in $INSTALL_DIR."
 fi

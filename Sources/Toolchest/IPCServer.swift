@@ -78,15 +78,16 @@ final class IPCServer {
         self.secret = secret
     }
 
-    func stop() {
+    /// `leaving` puts a word in the secret's place for the next time the extension looks.
+    func stop(leaving word: String? = nil) {
         if let port { CFMessagePortInvalidate(port) }
         port = nil
         secret = nil
-        unlink(secretURL.path)
+        if let word { _ = Self.writeSecret(word, to: secretURL) } else { unlink(secretURL.path) }
     }
 
     func receive(_ data: Data) -> Data {
-        guard let secret, data.count < 512 * 1024,
+        guard let secret, data.count < 8 * 1024 * 1024,
               let envelope = try? JSONDecoder().decode(ToolchestIPC.Envelope.self, from: data),
               ToolchestIPC.secretsMatch(envelope.secret, secret) else {
             log.notice("rejected a message on \(self.portName, privacy: .public)")

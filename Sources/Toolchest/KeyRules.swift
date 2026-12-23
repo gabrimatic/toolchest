@@ -50,9 +50,9 @@ enum KeyRules {
         var pasteAsFile = false
     }
 
-    /// Decides what a key-down in the frontmost Finder means. `focusInFileList` and `pasteboard`
-    /// are only evaluated when the decision depends on them (both cost an IPC round trip).
-    static func finderRule(keyCode: Int, mods: Mods, options: FinderOptions, cutArmed: Bool,
+    /// Decides what a key-down in the frontmost Finder means. `cutArmed`, `focusInFileList` and `pasteboard`
+    /// are only evaluated when the decision depends on them (each costs an IPC round trip).
+    static func finderRule(keyCode: Int, mods: Mods, options: FinderOptions, cutArmed: () -> Bool,
                            focusInFileList: () -> Bool, pasteboard: () -> PasteboardKind) -> FinderRule {
         switch (keyCode, mods) {
         case (kVK_ANSI_X, .command) where options.cutPaste:
@@ -60,7 +60,7 @@ enum KeyRules {
         case (kVK_ANSI_V, .command) where options.cutPaste || options.pasteAsFile:
             guard focusInFileList() else { return .none }
             let kind = pasteboard()
-            if kind == .files { return options.cutPaste && cutArmed ? .pasteMove : .none }
+            if kind == .files { return options.cutPaste && cutArmed() ? .pasteMove : .none }
             if kind == .imageOrText && options.pasteAsFile { return .pasteAsFile }
             return .none
         case (kVK_Return, []) where options.returnOpens:
@@ -89,10 +89,10 @@ enum KeyRules {
     /// ⌘Q (or ⌘W in the chosen apps) aimed at an app the guard covers.
     static func quitKey(keyCode: Int, mods: Mods, frontBundleID: String?, ownBundleID: String,
                         closeGuardApps: Set<String>) -> QuitKey {
-        guard mods == .command, let bundleID = frontBundleID,
-              bundleID != "com.apple.finder", bundleID != ownBundleID else { return .none }
+        // An app without a bundle, such as one started by a script, is guarded like any other.
+        guard mods == .command, frontBundleID != "com.apple.finder", frontBundleID != ownBundleID else { return .none }
         if keyCode == kVK_ANSI_Q { return .quit }
-        if keyCode == kVK_ANSI_W && closeGuardApps.contains(bundleID) { return .close }
+        if keyCode == kVK_ANSI_W, let frontBundleID, closeGuardApps.contains(frontBundleID) { return .close }
         return .none
     }
 }

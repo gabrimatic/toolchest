@@ -17,8 +17,6 @@ enum Intelligence {
         }
     }
 
-    static var isAvailable: Bool { unavailableReason == nil }
-
     enum Failure: Error, LocalizedError {
         case unavailable(String)
         case empty

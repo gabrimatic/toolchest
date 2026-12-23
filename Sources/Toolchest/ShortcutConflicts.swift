@@ -107,23 +107,29 @@ enum ShortcutConflicts {
         return (factory + parseSymbolicHotkeys(dictionary)).sorted { $0.id < $1.id }
     }
 
-    /// The system's enabled shortcuts, read fresh each time (the user can change them at any moment).
-    static func currentSystemShortcuts() -> [SystemShortcut] {
+    @MainActor private static var known: (at: Date, list: [SystemShortcut])?
+
+    /// The system's enabled shortcuts. The user can change them at any moment, so they are read again
+    /// after a few seconds; a page full of hotkeys shares one reading.
+    @MainActor static func currentSystemShortcuts() -> [SystemShortcut] {
+        if let known, Date.now.timeIntervalSince(known.at) < 3 { return known.list }
         let dictionary = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") ?? [:]
-        return effective(stored: dictionary)
+        let list = effective(stored: dictionary)
+        known = (.now, list)
+        return list
     }
 
     /// Human-readable descriptions of everything `combo` collides with.
     static func conflicts(for combo: KeyCombo, system: [SystemShortcut], toolchest: [(KeyCombo, String)]) -> [String] {
         var found: [String] = []
         for shortcut in system where shortcut.combo == combo {
-            found.append("macOS: " + (systemNames[shortcut.id] ?? "system shortcut \(shortcut.id)"))
+            found.append("macOS uses it for “\(systemNames[shortcut.id] ?? "a system shortcut")”.")
         }
         for (other, name) in reserved where other == combo {
-            found.append("Standard app command: \(name)")
+            found.append("Apps use it for “\(name)”.")
         }
         for (other, name) in toolchest where other == combo {
-            found.append("Toolchest: \(name)")
+            found.append("You gave it to “\(name)” too.")
         }
         return found
     }

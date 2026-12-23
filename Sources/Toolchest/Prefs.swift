@@ -26,4 +26,9 @@ final class Prefs {
     func setCombo(_ combo: KeyCombo?, for action: HotkeyAction) {
         settings.hotkeys[action.rawValue] = combo
     }
+
+    func setAppCombo(_ combo: KeyCombo?, for bundleID: String) {
+        guard let index = settings.keyboard.appHotkeys.firstIndex(where: { $0.bundleID == bundleID }) else { return }
+        settings.keyboard.appHotkeys[index].combo = combo
+    }
 }

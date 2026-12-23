@@ -1,7 +1,7 @@
 import AppKit
 
 /// Light Force Touch trackpad feedback. The trackpad only plays it while a finger rests on it,
-/// so it never surprises anyone using a mouse. Switchable in Settings > General.
+/// so it never surprises anyone using a mouse. Its switch is in General.
 @MainActor
 enum Haptics {
     enum Kind: Equatable {

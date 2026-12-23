@@ -1,11 +1,11 @@
 import AppKit
 
-Brand.registerFonts()
+if CommandLine.arguments.contains(HyperGuard.argument) { HyperGuard.run() }
 
-MainActor.assumeIsolated {
-    let app = NSApplication.shared
-    let delegate = AppDelegate()
-    app.delegate = delegate
-    app.setActivationPolicy(.accessory)
-    withExtendedLifetime(delegate) { app.run() }
-}
+Launch.handOverIfRunning()
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

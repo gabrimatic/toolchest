@@ -10,7 +10,7 @@ FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework ServiceManagement -f
   -framework AudioToolbox -framework IOKit -framework ScreenCaptureKit -framework Vision -framework Translation
   -framework NaturalLanguage -framework FinderSync -framework CryptoKit -framework ImageIO -framework ApplicationServices
   -framework AppIntents -framework WidgetKit -framework FoundationModels -framework PDFKit)
-SOURCES=(Sources/Toolchest/*.swift Sources/Shared/*.swift Sources/SharedUI/*.swift)
+SOURCES=(Sources/Toolchest/*.swift Sources/Kit/*.swift Sources/Shared/*.swift)
 
 APP=build/Toolchest.app
 APPEX=$APP/Contents/PlugIns/ToolchestFinder.appex
@@ -48,7 +48,7 @@ swiftc -O -swift-version 6 -target $TARGET -module-name ToolchestFinder -parse-a
 cp Resources/FinderSync-Info.plist "$APPEX/Contents/Info.plist"
 
 # The widget extension: Control Center and menu bar controls plus desktop widgets.
-WIDGET_SOURCES=(Sources/ToolchestWidgets/*.swift Sources/Shared/*.swift Sources/SharedUI/*.swift)
+WIDGET_SOURCES=(Sources/ToolchestWidgets/*.swift Sources/Shared/*.swift Sources/Kit/Look.swift)
 swiftc -O -wmo -swift-version 6 -target $TARGET -module-name ToolchestWidgets -parse-as-library \
   -framework AppKit -framework SwiftUI -framework WidgetKit -framework AppIntents -Xlinker -e -Xlinker _NSExtensionMain \
   $WIDGET_SOURCES -o "$WIDGETS/Contents/MacOS/ToolchestWidgets" \
@@ -58,17 +58,17 @@ cp Resources/Widgets-Info.plist "$WIDGETS/Contents/Info.plist"
 intents_metadata ToolchestWidgets "$WIDGETS/Contents/MacOS/ToolchestWidgets" build/ToolchestWidgets.swiftconstvalues "$WIDGETS/Contents/Resources" $WIDGET_SOURCES
 
 # IBM Plex Sans (SIL Open Font License) with its licence text, in the app and in the widget extension.
-# Both register the file at runtime (Sources/SharedUI/Brand.swift).
+# Both register the file at runtime (Sources/Kit/Look.swift).
 for resources in "$APP/Contents/Resources" "$WIDGETS/Contents/Resources"; do
   mkdir -p "$resources/Fonts"
   cp Resources/Fonts/IBMPlexSans.ttf Resources/Fonts/OFL.txt "$resources/Fonts/"
 done
 
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-# The icon tool compiles with the app's own mark, so the icon and the menu bar image share one source.
+# The icon tool compiles with the app's own mark, so the icon and the menu bar image are one drawing.
 # It writes an Icon Composer document, and actool turns that into Assets.car and AppIcon.icns. actool needs
 # absolute paths: its helper process keeps the working directory of whichever run started it.
-swiftc -parse-as-library -target $TARGET Sources/Toolchest/BrandMark.swift scripts/make-icon.swift -o build/make-icon
+swiftc -parse-as-library -target $TARGET Sources/Kit/Mark.swift Sources/Toolchest/BrandMark.swift scripts/make-icon.swift -o build/make-icon
 build/make-icon build/AppIcon.icon
 xcrun actool "$PWD/build/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" --output-format human-readable-text --warnings --errors \
   --output-partial-info-plist "$PWD/build/icon-info.plist" --app-icon AppIcon --include-all-app-icons --enable-on-demand-resources NO \
@@ -77,9 +77,9 @@ xcrun actool "$PWD/build/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" 
 [[ -f "$APP/Contents/Resources/Assets.car" ]] || { cat build/actool.log >&2; echo "error: the app icon did not compile" >&2; exit 1; }
 rm -rf build/AppIcon.icon build/make-icon build/actool.log build/icon-info.plist
 
-# Signing. TOOLCHEST_SIGN_IDENTITY names a code-signing identity in the keychain, or "-" for ad hoc, which is what
-# releases use. A stable identity keeps the privacy grants across rebuilds (the designated requirement names
-# the certificate, not the binary hash). Unset, the build uses the identity named below when the keychain has
+# Signing. TOOLCHEST_SIGN_IDENTITY names a code-signing identity in the keychain, or "-" for ad hoc.
+# A stable identity keeps the permissions across rebuilds (the designated requirement names the certificate,
+# not the binary hash). Unset, the build uses the identity named below when the keychain has
 # it and signs ad hoc otherwise.
 IDENTITY="${TOOLCHEST_SIGN_IDENTITY:-Gabrimatic Local Signing}"
 if [[ "$IDENTITY" != "-" ]] && ! security find-identity -p codesigning | grep -qF "\"$IDENTITY\""; then

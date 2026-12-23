@@ -11,18 +11,19 @@ enum SystemToggles {
         UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
     }
 
-    static func toggleDarkMode() {
-        let result = AppleScript.run("""
-        tell application "System Events" to tell appearance preferences to set dark mode to not dark mode
-        """)
-        switch result {
-        case .success:
-            let dark = isDarkMode
-            HUD.shared.show(dark ? "moon.fill" : "sun.max.fill", dark ? "Dark Mode" : "Light Mode")
-        case .failure(.notPermitted):
-            NeedsAccess.shared.present(.automationSystemEvents, for: "Dark Mode")
-        case .failure(.failed(let message)):
-            HUD.shared.error("Dark Mode didn’t change", message)
+    static func toggleDarkMode() { setDarkMode(!isDarkMode) }
+
+    static func setDarkMode(_ dark: Bool) {
+        ToolAccess.use(.systemEvents, for: "Dark Mode") {
+            Task {
+                // System Events is a helper without a window that macOS starts when it is needed.
+                guard await Automation.startQuietly(Automation.systemEvents) else { return HUD.shared.error("System Events did not start") }
+                let mode = AppleEvents.Object.property("thme", of: .property("aprp", of: .app))
+                switch await AppleEvents.set(mode, to: NSAppleEventDescriptor(boolean: dark), in: Automation.systemEvents) {
+                case .success: HUD.shared.show(dark ? "moon.fill" : "sun.max.fill", dark ? "Dark Mode" : "Light Mode")
+                case .failure: HUD.shared.error("The appearance did not change", "Try again in a moment.")
+                }
+            }
         }
     }
 
@@ -31,22 +32,30 @@ enum SystemToggles {
         return (value as? Bool) ?? ((value as? String).map { $0 != "0" && $0.lowercased() != "false" } ?? true)
     }
 
-    /// Flips Finder's CreateDesktop preference and relaunches Finder, which is how macOS applies it.
+    private static var restartingFinder = false
+
+    /// Flips Finder's CreateDesktop preference and restarts Finder, which is how macOS applies it. Finder
+    /// always comes back: it is opened again only once it is really gone.
     static func toggleDesktopIcons() {
+        guard !restartingFinder else { return }
         let show = !desktopIconsShown
         CFPreferencesSetAppValue("CreateDesktop" as CFString, show as CFBoolean, "com.apple.finder" as CFString)
         CFPreferencesAppSynchronize("com.apple.finder" as CFString)
-        if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first {
-            finder.terminate()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") {
-                    let configuration = NSWorkspace.OpenConfiguration()
-                    configuration.activates = false
-                    NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-                }
+        restartingFinder = true
+        Task {
+            defer { restartingFinder = false }
+            if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: Automation.finder).first {
+                finder.terminate()
+                for _ in 0..<50 where !finder.isTerminated { try? await Task.sleep(for: .milliseconds(100)) }
+                guard finder.isTerminated else { return HUD.shared.error("Finder is busy", "The desktop icons change when it starts again.") }
             }
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Automation.finder) {
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = false
+                _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            }
+            HUD.shared.show(show ? "menubar.dock.rectangle" : "rectangle.dashed", show ? "Desktop icons are back" : "Desktop icons are hidden")
         }
-        HUD.shared.show(show ? "menubar.dock.rectangle" : "rectangle.dashed", show ? "Desktop icons shown" : "Desktop icons hidden")
     }
 }
 
@@ -76,14 +85,15 @@ final class ClipboardGuard {
     private var seen: (count: Int, at: TimeInterval)?
     private var lastPasteAt: TimeInterval?
     private var work: DispatchWorkItem?
-    private var lastKnownCount = NSPasteboard.general.changeCount
+    private var watching = false
+    private var lastKnownCount = 0
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     /// A copy (⌘C, ⌘X or a click that may have been a Copy menu item) just happened.
     func noteCopyCandidate() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self else { return }
+            guard let self, self.watching else { return }
             let count = NSPasteboard.general.changeCount
             guard count != self.lastKnownCount else { return }
             self.lastKnownCount = count
@@ -103,7 +113,15 @@ final class ClipboardGuard {
         work?.cancel()
     }
 
-    func reset() {
+    /// What is on the clipboard when the tool comes on was not seen being copied, so it stays.
+    func start() {
+        guard !watching else { return }
+        watching = true
+        lastKnownCount = NSPasteboard.general.changeCount
+    }
+
+    func stop() {
+        watching = false
         work?.cancel()
         work = nil
         seen = nil
@@ -138,12 +156,9 @@ final class ClipboardGuard {
 /// Clears or opens notifications through the Accessibility tree of macOS's Notification Center.
 /// Best effort: it works on banners and alerts currently on screen (or with Notification Center
 /// open), and depends on the action names macOS exposes, which can change between releases.
-@MainActor
 enum NotificationsAX {
-    private static let bundleID = "com.apple.notificationcenterui"
-
     private static func notificationElements() -> [AXElement] {
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return [] }
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui").first else { return [] }
         let root = AXElement.application(app.processIdentifier, timeout: 0.5)
         var found: [AXElement] = []
         func walk(_ element: AXElement, depth: Int) {
@@ -158,36 +173,31 @@ enum NotificationsAX {
         return found
     }
 
-    static func clearAll() {
-        guard AXIsProcessTrusted() else {
-            NeedsAccess.shared.present(.accessibility, for: "Notification shortcuts")
-            return
-        }
-        var cleared = 0
-        for element in notificationElements() {
-            let actions = element.actionNames
-            if let clear = actions.first(where: { $0.contains("Clear All") }) ?? actions.first(where: { $0.contains("Close") || $0.contains("Clear") }) {
-                if element.perform(clear) { cleared += 1 }
+    @MainActor static func clearAll() {
+        ToolAccess.use(.accessibility, for: "Clearing notifications") {
+            Task {
+                let cleared = await Task.detached(priority: .userInitiated) {
+                    notificationElements().filter { element in
+                        let actions = element.actionNames
+                        guard let clear = actions.first(where: { $0.contains("Clear All") }) ?? actions.first(where: { $0.contains("Close") || $0.contains("Clear") }) else { return false }
+                        return element.perform(clear)
+                    }.count
+                }.value
+                HUD.shared.show(cleared == 0 ? "bell.slash" : "bell.badge.slash", cleared == 0 ? "There are no notifications on screen" : "Notifications cleared")
             }
-        }
-        if cleared == 0 {
-            HUD.shared.show("bell.slash", "No notifications to clear")
-        } else {
-            HUD.shared.show("bell.badge.slash", "Notifications cleared")
         }
     }
 
-    static func openTop() {
-        guard AXIsProcessTrusted() else {
-            NeedsAccess.shared.present(.accessibility, for: "Notification shortcuts")
-            return
-        }
-        guard let top = notificationElements().first else {
-            HUD.shared.show("bell.slash", "No notification on screen")
-            return
-        }
-        if !top.perform(kAXPressAction) {
-            HUD.shared.error("Couldn’t open the notification")
+    @MainActor static func openTop() {
+        ToolAccess.use(.accessibility, for: "Opening a notification") {
+            Task {
+                let opened = await Task.detached(priority: .userInitiated) { notificationElements().first?.perform(kAXPressAction) }.value
+                switch opened {
+                case nil: HUD.shared.show("bell.slash", "There is no notification on screen")
+                case false: HUD.shared.error("The notification did not open")
+                default: break
+                }
+            }
         }
     }
 }
@@ -212,67 +222,56 @@ enum MessageLink {
 @MainActor
 enum Links {
     static func copyMailLink() {
-        guard AppleScript.isRunning("com.apple.mail") else {
-            HUD.shared.show("envelope", "Mail isn’t open", detail: "Select a message in Mail first.")
+        guard AppleEvents.isRunning(Automation.mail) else {
+            HUD.shared.show("envelope", "Mail is not open", detail: "Select a message in Mail first.")
             return
         }
-        let result = AppleScript.run("""
-        tell application "Mail"
-            set picked to selection
-            if picked is {} then return ""
-            return message id of item 1 of picked
-        end tell
-        """)
-        switch result {
-        case .success(let id):
-            guard let link = MessageLink.url(forMessageID: id) else {
-                HUD.shared.show("envelope", "No message selected")
-                return
+        ToolAccess.use(.mail, for: "Copying a message’s link") {
+            Task {
+                guard case .success(let selection) = await AppleEvents.get(.property("slct", of: .app), from: Automation.mail, timeout: 5) else {
+                    return HUD.shared.error("Mail did not answer", "Try again in a moment.")
+                }
+                guard let message = selection.items.first else { return HUD.shared.show("envelope", "No message is selected") }
+                guard case .success(let id) = await AppleEvents.get("meid", ofReturned: message, from: Automation.mail, timeout: 5),
+                      let link = id.stringValue.flatMap(MessageLink.url(forMessageID:)) else {
+                    return HUD.shared.error("This message has no link", "Drafts and unsent messages have none.")
+                }
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.setString(link, forType: .string)
+                if let url = URL(string: link) { pasteboard.setString(url.absoluteString, forType: .URL) }
+                HUD.shared.show("link", "Link to the message copied")
             }
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(link, forType: .string)
-            if let url = URL(string: link) { pasteboard.setString(url.absoluteString, forType: .URL) }
-            HUD.shared.show("link", "Message link copied")
-        case .failure(.notPermitted):
-            NeedsAccess.shared.present(.automationMail, for: "Mail links")
-        case .failure(.failed(let message)):
-            HUD.shared.error("No link copied", message)
         }
     }
 
     /// Notes has no scripting property for a note's link, so Toolchest presses Notes' own "Copy Link"
     /// menu command when Notes offers it for the selected note.
     static func copyNoteLink() {
-        guard let notes = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Notes").first else {
-            HUD.shared.show("note.text", "Notes isn’t open", detail: "Select a note in Notes first.")
+        guard let notes = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Notes").first?.processIdentifier else {
+            HUD.shared.show("note.text", "Notes is not open", detail: "Select a note in Notes first.")
             return
         }
-        guard AXIsProcessTrusted() else {
-            NeedsAccess.shared.present(.accessibility, for: "Note links")
-            return
-        }
-        let app = AXElement.application(notes.processIdentifier, timeout: 0.5)
-        guard let menuBar = app.element(kAXMenuBarAttribute) else {
-            HUD.shared.error("Couldn’t read Notes’ menus")
-            return
-        }
-        let before = NSPasteboard.general.changeCount
-        guard let item = findMenuItem(in: menuBar, titled: "Copy Link", depth: 0), item.bool(kAXEnabledAttribute) ?? false,
-              item.perform(kAXPressAction) else {
-            HUD.shared.show("note.text", "Notes has no link for this note", detail: "Select a single note and try again.")
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            if NSPasteboard.general.changeCount != before {
-                HUD.shared.show("link", "Note link copied")
-            } else {
-                HUD.shared.show("note.text", "Notes didn’t copy a link")
+        ToolAccess.use(.accessibility, for: "Copying a note’s link") {
+            Task {
+                let before = Pasteboard.changeCount
+                // Reading an app's menus takes a while, so not here.
+                let pressed = await Task.detached(priority: .userInitiated) { () -> Bool in
+                    guard let bar = AXElement.application(notes, timeout: 0.5).element(kAXMenuBarAttribute),
+                          let item = findMenuItem(in: bar, titled: "Copy Link", depth: 0), item.bool(kAXEnabledAttribute) ?? false else { return false }
+                    return item.perform(kAXPressAction)
+                }.value
+                for _ in 0..<20 where pressed && Pasteboard.changeCount == before { try? await Task.sleep(for: .milliseconds(50)) }
+                if Pasteboard.changeCount != before {
+                    HUD.shared.show("link", "Link to the note copied")
+                } else {
+                    HUD.shared.show("note.text", "Notes has no link for this note", detail: "Select a single note and try again.")
+                }
             }
         }
     }
 
-    private static func findMenuItem(in element: AXElement, titled title: String, depth: Int) -> AXElement? {
+    private nonisolated static func findMenuItem(in element: AXElement, titled title: String, depth: Int) -> AXElement? {
         guard depth < 5 else { return nil }
         for child in element.children {
             if child.role == kAXMenuItemRole, child.title == title { return child }

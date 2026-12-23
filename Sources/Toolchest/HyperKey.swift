@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import IOKit.hid
 import IOKit.hidsystem
@@ -7,8 +8,9 @@ import os
 ///
 /// The mapping is a per-keyboard `UserKeyMapping` property, set through the public IOHID event
 /// system client (the same thing `hidutil property --set` does). Toolchest only adds and removes its own
-/// entry and keeps any other mappings the user has. The property does not survive a reboot, and
-/// Toolchest removes its entry on disable, on quit, on SIGTERM, and on the next launch after a crash.
+/// entry and keeps any other mappings the user has. The property does not survive a reboot. Toolchest
+/// removes its entry when the tool goes off, while the screen is locked or another user has the Mac, and
+/// when it quits; HyperGuard removes it when Toolchest crashes or is killed.
 enum HyperMapping {
     static let capsLock: UInt64 = 0x7_0000_0039
     static let f18: UInt64 = 0x7_0000_006D
@@ -81,10 +83,71 @@ enum HyperMapping {
         }
     }
 
-    static var isApplied: Bool { withKeyboards { $0.contains { contains(mapping(of: $0)) } } }
+    /// Switches capitals off. While Caps Lock is a Hyper key nobody could: it would stay on for good.
+    static func turnOffCapitals() {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass))
+        guard service != 0 else { return }
+        defer { IOObjectRelease(service) }
+        var connection: io_connect_t = 0
+        guard IOServiceOpen(service, mach_task_self_, UInt32(kIOHIDParamConnectType), &connection) == KERN_SUCCESS else { return }
+        defer { IOServiceClose(connection) }
+        var on = false
+        guard IOHIDGetModifierLockState(connection, Int32(kIOHIDCapsLockState), &on) == KERN_SUCCESS, on else { return }
+        IOHIDSetModifierLockState(connection, Int32(kIOHIDCapsLockState), false)
+    }
 }
 
-/// Re-applies the mapping when a keyboard is plugged in or reconnects over Bluetooth.
+/// Gives Caps Lock back when Toolchest cannot do it itself, because it crashed or was killed.
+///
+/// While the Hyper key is on, a second copy of the program sleeps with one end of a pipe. When Toolchest
+/// goes away without saying so, macOS closes the other end; the copy wakes, removes the mapping, lets go
+/// of the four modifiers and ends. It does nothing else, and it never outlives Toolchest.
+@MainActor
+final class HyperGuard {
+    nonisolated static let argument = "--give-back-caps-lock"
+    private var helper: Process?
+    private var pipe: Pipe?
+
+    func start() {
+        guard helper?.isRunning != true, let program = Bundle.main.executableURL else { return }
+        let pipe = Pipe(), helper = Process()
+        helper.executableURL = program
+        helper.arguments = [Self.argument]
+        helper.standardInput = pipe
+        helper.standardOutput = FileHandle.nullDevice
+        helper.standardError = FileHandle.nullDevice
+        // Writing to a copy that is already gone must fail, not end the app.
+        signal(SIGPIPE, SIG_IGN)
+        guard (try? helper.run()) != nil else { return }
+        self.helper = helper
+        self.pipe = pipe
+    }
+
+    /// Toolchest has put Caps Lock back itself, so the copy just ends.
+    func stop() {
+        guard let pipe else { return }
+        try? pipe.fileHandleForWriting.write(contentsOf: Data([1]))
+        try? pipe.fileHandleForWriting.close()
+        self.pipe = nil
+        helper = nil
+    }
+
+    /// The copy’s whole life. It starts before anything else of the app does.
+    nonisolated static func run() -> Never {
+        signal(SIGINT, SIG_IGN)
+        signal(SIGHUP, SIG_IGN)
+        var byte: UInt8 = 0
+        var count: Int
+        repeat { count = read(STDIN_FILENO, &byte, 1) } while count < 0 && errno == EINTR
+        if count != 1 {
+            HyperMapping.revert()
+            if CGEventSource.flagsState(.hidSystemState).isSuperset(of: Synth.hyperFlags) { Synth.postHyperModifiers(down: false) }
+        }
+        exit(0)
+    }
+}
+
+/// Says when a keyboard is plugged in or reconnects over Bluetooth, so the mapping gets there too.
 @MainActor
 final class KeyboardWatcher {
     private var manager: IOHIDManager?

@@ -15,8 +15,8 @@ enum ToolchestIntentError: Error, CustomLocalizedStringResourceConvertible {
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
-        case .notRunning: "Toolchest isn’t ready yet. Try again in a moment."
-        case .off(let feature): "Turn on \(feature) in Toolchest’s settings first."
+        case .notRunning: "Toolchest is still starting. Try again in a moment."
+        case .off(let tool): "Switch on “\(tool)” in Toolchest’s settings first."
         case .failed(let message): "\(message)"
         }
     }
@@ -29,8 +29,8 @@ private func toolchest() throws -> AppController {
 }
 
 @MainActor
-private func require(_ on: Bool, _ feature: String) throws {
-    if !on { throw ToolchestIntentError.off(feature) }
+private func require(_ app: AppController, _ tool: Tool) throws {
+    if !app.settings.isOn(tool) { throw ToolchestIntentError.off(tool.title) }
 }
 
 // MARK: Enums and entities
@@ -119,8 +119,8 @@ struct StartKeepAwakeIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let app = try toolchest()
-        try require(app.settings.utilities.enabled && app.settings.utilities.keepAwake, "Keep Awake")
-        guard app.keepAwake.start(for: minutes.map { Double($0) * 60 }) else { throw ToolchestIntentError.failed("macOS refused to keep the Mac awake.") }
+        try require(app, .keepAwake)
+        guard app.keepAwake.start(for: minutes.map { Double($0) * 60 }) else { throw ToolchestIntentError.failed("macOS did not let Toolchest keep the Mac awake.") }
         return .result(dialog: "\(app.keepAwake.statusText)")
     }
 }
@@ -143,7 +143,7 @@ struct StartCleaningModeIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.utilities.enabled && app.settings.utilities.cleaning, "Cleaning Mode")
+        try require(app, .cleaning)
         app.cleaning.start()
         return .result()
     }
@@ -157,8 +157,9 @@ struct SetDarkModeIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.utilities.enabled && app.settings.utilities.toggles, "Quick toggles")
-        if state.resolve(current: SystemToggles.isDarkMode) != SystemToggles.isDarkMode { SystemToggles.toggleDarkMode() }
+        try require(app, .toggles)
+        let dark = state.resolve(current: SystemToggles.isDarkMode)
+        if dark != SystemToggles.isDarkMode { SystemToggles.setDarkMode(dark) }
         return .result()
     }
 }
@@ -171,7 +172,7 @@ struct SetDesktopIconsIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.utilities.enabled && app.settings.utilities.toggles, "Quick toggles")
+        try require(app, .toggles)
         if state.resolve(current: SystemToggles.desktopIconsShown) != SystemToggles.desktopIconsShown { SystemToggles.toggleDesktopIcons() }
         return .result()
     }
@@ -183,7 +184,7 @@ struct ClearNotificationsIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.utilities.enabled && app.settings.utilities.notifications, "Notification shortcuts")
+        try require(app, .notifications)
         NotificationsAX.clearAll()
         return .result()
     }
@@ -195,7 +196,7 @@ struct OpenTopNotificationIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.utilities.enabled && app.settings.utilities.notifications, "Notification shortcuts")
+        try require(app, .notifications)
         NotificationsAX.openTop()
         return .result()
     }
@@ -210,7 +211,7 @@ struct CaptureTextIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.screen.enabled && app.settings.screen.captureText, "Capture Text")
+        try require(app, .captureText)
         app.screen.captureText()
         return .result()
     }
@@ -222,7 +223,7 @@ struct CaptureAndTranslateIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.screen.enabled && app.settings.screen.translate, "Capture and Translate")
+        try require(app, .translate)
         app.screen.captureAndTranslate()
         return .result()
     }
@@ -234,7 +235,7 @@ struct CaptureAndSummarizeIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.screen.enabled && app.settings.screen.summarize, "Capture and Summarize")
+        try require(app, .summarize)
         app.screen.captureAndSummarize()
         return .result()
     }
@@ -246,7 +247,7 @@ struct ScanCodeIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.screen.enabled && app.settings.screen.scanCode, "Code scanning")
+        try require(app, .scanCode)
         app.screen.scanRegion()
         return .result()
     }
@@ -258,7 +259,7 @@ struct PickColorIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.screen.enabled && app.settings.screen.colorPicker, "Color picker")
+        try require(app, .colorPicker)
         app.screen.pickColor()
         return .result()
     }
@@ -276,9 +277,9 @@ struct RecognizeTextIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         guard let source = CGImageSourceCreateWithData(image.data as CFData, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw ToolchestIntentError.failed("That file isn’t an image Toolchest can read.")
+            throw ToolchestIntentError.failed("That file is not a picture Toolchest can read.")
         }
-        return .result(value: await ScreenModule.recognizeText(in: cgImage))
+        return .result(value: await TextReader.lines(in: cgImage))
     }
 }
 
@@ -329,8 +330,8 @@ struct SetMicrophoneMuteIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.audio.enabled && app.settings.audio.micMute, "Mic mute")
-        app.audio.setMicMuted(state.resolve(current: app.audio.currentInputMuted))
+        try require(app, .micMute)
+        guard app.audio.setMicMuted(state.resolve(current: app.audio.currentInputMuted)) else { throw ToolchestIntentError.failed("This microphone cannot be muted.") }
         return .result()
     }
 }
@@ -343,7 +344,7 @@ struct NextAudioDeviceIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.audio.enabled && app.settings.audio.deviceSwitch, "Device switching")
+        try require(app, .deviceSwitch)
         app.audio.cycle(input: direction == .input)
         return .result()
     }
@@ -357,10 +358,10 @@ struct SetOutputDeviceIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.audio.enabled && app.settings.audio.deviceSwitch, "Device switching")
+        try require(app, .deviceSwitch)
         guard let target = CoreAudioHAL.devices().first(where: { $0.uid == device.id && $0.hasOutput }),
               CoreAudioHAL.setDefaultDevice(target.id, input: false) else {
-            throw ToolchestIntentError.failed("\(device.name) isn’t available.")
+            throw ToolchestIntentError.failed("\(device.name) is not connected.")
         }
         HUD.shared.show(target.symbol, target.name, detail: "Output")
         return .result()
@@ -371,12 +372,12 @@ struct SetOutputDeviceIntent: AppIntent {
 
 struct IsolateWindowIntent: AppIntent {
     static let title: LocalizedStringResource = "Isolate Window"
-    static let description = IntentDescription("Hides every app except the one in front.")
+    static let description = IntentDescription("Hides every app except the one in front. Run it again there to bring them back.")
 
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.windows.enabled && app.settings.windows.isolate, "Isolate window")
+        try require(app, .isolate)
         app.windows.isolate()
         return .result()
     }
@@ -390,13 +391,12 @@ struct ShowDropdownIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let controller = try toolchest()
-        let s = controller.settings.keyboard
         switch app {
         case .finder:
-            try require(s.enabled && s.dropdownFinder, "Drop-down Finder")
-            controller.keyboard.dropdown("com.apple.finder")
+            try require(controller, .dropdownFinder)
+            controller.keyboard.dropdown(Automation.finder)
         case .terminal:
-            try require(s.enabled && s.dropdownTerminal, "Drop-down terminal")
+            try require(controller, .dropdownTerminal)
             controller.keyboard.dropdown(KeyboardModule.terminalBundleID)
         }
         return .result()
@@ -405,16 +405,14 @@ struct ShowDropdownIntent: AppIntent {
 
 struct SetHyperKeyIntent: AppIntent {
     static let title: LocalizedStringResource = "Turn Hyper Key On or Off"
-    static let description = IntentDescription("Caps Lock as ⌃⌥⇧⌘. Turning it on also turns on the Keyboard module.")
+    static let description = IntentDescription("Caps Lock as ⌃⌥⇧⌘ held together.")
 
     @Parameter(title: "Hyper key", default: .toggle) var state: SwitchState
 
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        let on = state.resolve(current: app.settings.hyperActive)
-        if on { app.prefs.settings.keyboard.enabled = true }
-        app.prefs.settings.keyboard.hyper = on
+        app.prefs.settings.set(.hyper, state.resolve(current: app.settings.isOn(.hyper)))
         return .result()
     }
 }
@@ -427,7 +425,7 @@ struct CopyMailLinkIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.links.enabled && app.settings.links.mailLink, "Mail links")
+        try require(app, .mailLink)
         Links.copyMailLink()
         return .result()
     }
@@ -439,7 +437,7 @@ struct CopyNoteLinkIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        try require(app.settings.links.enabled && app.settings.links.noteLink, "Note links")
+        try require(app, .noteLink)
         Links.copyNoteLink()
         return .result()
     }
@@ -458,7 +456,7 @@ struct SetModuleIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let app = try toolchest()
-        app.prefs.settings.setEnabled(module.module, state.resolve(current: app.settings.isEnabled(module.module)))
+        app.prefs.settings.setModule(module.module, state.resolve(current: app.settings.isEnabled(module.module)))
         return .result()
     }
 }
@@ -469,7 +467,7 @@ struct OpenToolchestSettingsIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        (NSApp.delegate as? AppDelegate)?.showSettings(nil)
+        SettingsWindow.shared.show()
         return .result()
     }
 }

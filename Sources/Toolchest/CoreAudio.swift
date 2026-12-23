@@ -102,6 +102,8 @@ enum CoreAudioHAL {
         return AudioObjectIsPropertySettable(object, &address, &settable) == noErr && settable.boolValue
     }
 
+    static func device(uid: String) -> AudioDeviceID? { devices().first { $0.uid == uid }?.id }
+
     // MARK: Mute
 
     static func isMuted(_ device: AudioDeviceID, input: Bool) -> Bool? {
