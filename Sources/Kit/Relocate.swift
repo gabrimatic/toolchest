@@ -111,6 +111,9 @@ enum Relocate {
         guard SecCodeCopySelf([], &running) == errSecSuccess, let running,
               SecCodeCopyStaticCode(running, [], &own) == errSecSuccess, let own,
               SecCodeCopyDesignatedRequirement(own, [], &identity) == errSecSuccess, let identity,
+              // The identity is read from disk, so the running process has to match it too: a file swapped since
+              // the launch does not vouch for itself.
+              SecCodeCheckValidity(running, [], identity) == errSecSuccess,
               SecStaticCodeCreateWithPath(app as CFURL, [], &copy) == errSecSuccess, let copy else { return false }
         let whole = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode | kSecCSCheckAllArchitectures)
         return SecStaticCodeCheckValidity(copy, whole, identity) == errSecSuccess
